@@ -1,0 +1,182 @@
+// KickForge core: JUCE-free kick synthesis, layering, alignment and FX.
+// Everything in here is deterministic for a given patch + sample rate, which
+// keeps it testable from the command line and reusable outside the plugin.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace kf
+{
+constexpr int kMaxSlots = 12;
+constexpr int kDefaultSlots = 6;
+constexpr int kEqBands = 4;
+
+// ---------------------------------------------------------------- random ---
+struct Rng
+{
+    uint64_t s;
+    explicit Rng (uint64_t seed = 1) : s (seed ? seed : 0x9E3779B97F4A7C15ull) {}
+    uint64_t next() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; }
+    float uni() { return (float) ((next() >> 11) * (1.0 / 9007199254740992.0)); }
+    float range (float a, float b) { return a + (b - a) * uni(); }
+    int irange (int a, int b) { return a + (int) (next() % (uint64_t) (b - a + 1)); }
+    bool chance (float p) { return uni() < p; }
+    float bipolar() { return uni() * 2.0f - 1.0f; }
+};
+
+// ----------------------------------------------------------------- slots ---
+enum class Role : int { Punch = 0, Crunch, Rumble, Transient, Tail, Count };
+enum class FadeCurve : int { Linear = 0, Curve, SCurve, Fast, Slow, Count };
+
+const char* roleName (Role r);
+const char* fadeCurveName (FadeCurve c);
+
+struct SlotParams
+{
+    bool active = false;
+    Role role = Role::Punch;
+    uint32_t seed = 1;          // noise seed, so a slot always renders identically
+
+    // Synthesis shape (set by the randomizer / styles)
+    float f0 = 220.0f;          // start frequency (Hz)
+    float f1 = 50.0f;           // end frequency (Hz)
+    float sweepMs = 40.0f;      // pitch-sweep time constant
+    float attackMs = 1.0f;
+    float decayMs = 200.0f;     // amplitude decay time constant
+    float drive = 1.0f;         // waveshaper drive inside the layer
+    float noise = 0.0f;         // 0..1 noise mix
+    float noiseColor = 0.5f;    // 0 = dark, 1 = bright
+    float harmonic = 0.0f;      // 2nd harmonic amount
+    float startPhase = 0.25f;   // oscillator start phase (0..1)
+
+    // User controls, per slot
+    float volumeDb = 0.0f;      // -60 .. +10
+    float pitchSemis = 0.0f;    // -24 .. +24, does not change length
+    float stretch = 1.0f;       // 0.25 .. 8
+    float fadeInMs = 0.0f;
+    float fadeOutMs = 0.0f;
+    FadeCurve fadeCurve = FadeCurve::Linear;
+    bool lock = false;
+    bool mute = false;
+    bool solo = false;
+    bool flip = false;          // polarity flip (set by phase align or by hand)
+    float offsetMs = 0.0f;      // timing offset (set by align or by hand)
+    bool manualOffset = false;  // user-moved parts are never touched by align
+};
+
+// -------------------------------------------------------------------- FX ---
+enum class DistMode : int { Soft = 0, Hard, Fold, Rectify, Asym, Crush, Count };
+const char* distModeName (DistMode m);
+
+struct EqBand
+{
+    enum Type : int { Bell = 0, LowShelf, HighShelf, LowCut, HighCut, Notch };
+    bool on = false;
+    int type = Bell;
+    float freq = 100.0f;
+    float gainDb = 0.0f;
+    float q = 0.9f;
+};
+
+struct FxParams
+{
+    bool lock = false;                         // keep the chain through randomisation
+
+    bool distOn = true;
+    DistMode distMode = DistMode::Soft;
+    float distDriveDb = 6.0f;                  // 0 .. 40
+    float distMix = 1.0f;
+
+    bool eqOn = true;
+    std::array<EqBand, kEqBands> eq;
+
+    bool shaperOn = false;                     // one-beat volume envelope
+    float shaperAmount = 0.0f;                 // 0..1 decay across the beat
+    float shaperCurve = 1.0f;                  // exponent
+
+    bool transOn = false;
+    float transAmount = 0.0f;                  // -1 .. +1 (duck .. boost attack)
+
+    bool finalOn = true;
+    float bassBoostDb = 0.0f;                  // low-shelf at 70 Hz
+    float clipCeilingDb = -0.3f;               // hard ceiling of the clipper
+    float clipDriveDb = 0.0f;                  // pushes the signal into the clipper
+
+    FxParams()
+    {
+        eq[0] = { true, EqBand::LowCut, 28.0f, 0.0f, 0.7f };
+        eq[1] = { false, EqBand::Bell, 120.0f, 0.0f, 0.9f };
+        eq[2] = { false, EqBand::Bell, 1200.0f, 0.0f, 0.9f };
+        eq[3] = { false, EqBand::HighShelf, 6000.0f, 0.0f, 0.7f };
+    }
+};
+
+// ----------------------------------------------------------------- patch ---
+struct KickPatch
+{
+    std::array<SlotParams, kMaxSlots> slots;
+    FxParams fx;
+
+    int styleIndex = 0;        // index into styleNames(); last entry is Free Build
+    uint32_t rollSeed = 1;
+    float bpm = 150.0f;
+    bool cutAtBeat = true;     // false: let samples ring out
+    bool autoGain = true;
+    float outGainDb = 0.0f;
+
+    bool alignOn = true;
+    int alignBlend = 1;        // 0 gentle, 1 normal, 2 tight
+    bool phaseAlignOn = true;
+    bool stretchCrunch = true; // refill a beat that would empty early
+};
+
+// ---------------------------------------------------------------- styles ---
+int styleCount();
+const char* styleName (int index);
+int freeBuildIndex();
+// Fresh patch that opens on a style's starting preset.
+KickPatch makeStylePatch (int styleIndex, uint32_t seed);
+
+// Roll new kick within the style's rules. Locked slots / locked FX stay.
+// chaos in [0,1] adds pitch/stretch/FX variations on top.
+void randomize (KickPatch& patch, uint32_t seed, float chaos = 0.0f);
+// Re-roll one slot's synthesis, keeping its volume (and lock state).
+void randomizeSlot (KickPatch& patch, int slot, uint32_t seed);
+// Re-roll only the FX chain.
+void randomizeFx (KickPatch& patch, uint32_t seed, float amount = 1.0f);
+
+// --------------------------------------------------------------- render ----
+struct RenderStats
+{
+    float peak = 0.0f;
+    float gainAppliedDb = 0.0f;
+    int clippedSamples = 0;
+    int lengthSamples = 0;
+};
+
+// Synthesises a single slot at its current user settings (no mute/solo logic,
+// no offset). Peak-normalised to 1.0 before the slot volume is applied.
+std::vector<float> renderSlot (const SlotParams& slot, double sampleRate);
+
+// Renders the full kick (layers + align + FX + auto-gain). Mono.
+std::vector<float> renderKick (const KickPatch& patch, double sampleRate,
+                               RenderStats* stats = nullptr);
+
+// Each slot rendered on its own (post offset, pre FX), for stem export / display.
+std::vector<std::vector<float>> renderStems (const KickPatch& patch, double sampleRate);
+
+// Applies only the FX chain to a buffer in place (used for stems and tests).
+void processFx (const FxParams& fx, std::vector<float>& buf, double sampleRate, double bpm,
+                RenderStats* stats = nullptr);
+
+// ---------------------------------------------------------------- patch io --
+std::string serializePatch (const KickPatch& patch);
+bool deserializePatch (const std::string& text, KickPatch& patch);
+
+// Minimal 24-bit PCM mono/stereo WAV writer (used by the CLI + tests).
+bool writeWav24 (const std::string& path, const std::vector<float>& mono, int sampleRate);
+
+} // namespace kf

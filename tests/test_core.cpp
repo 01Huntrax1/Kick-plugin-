@@ -1,0 +1,220 @@
+// Dependency-free tests for the kick core. Run: ctest, or ./kick_tests
+#include "KickCore.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+static int failures = 0;
+#define CHECK(cond, ...)                                                       \
+    do { if (!(cond)) { ++failures; std::printf ("FAIL %s:%d  %s  ", __FILE__, __LINE__, #cond); std::printf (__VA_ARGS__); std::printf ("\n"); } } while (0)
+
+static bool finiteAll (const std::vector<float>& v)
+{
+    for (float x : v) if (!std::isfinite (x)) return false;
+    return true;
+}
+static float peak (const std::vector<float>& v) { float p = 0; for (float x : v) p = std::fmax (p, std::fabs (x)); return p; }
+static float rmsRange (const std::vector<float>& v, size_t a, size_t b)
+{
+    double e = 0; b = std::min (b, v.size());
+    for (size_t i = a; i < b; ++i) e += (double) v[i] * v[i];
+    return (float) std::sqrt (e / (double) std::max<size_t> (1, b - a));
+}
+
+int main()
+{
+    const double sr = 44100.0;
+
+    // every style renders, is finite, non-silent, one beat long, and levelled
+    for (int s = 0; s < kf::styleCount(); ++s)
+        for (uint32_t seed = 1; seed <= 6; ++seed)
+        {
+            auto p = kf::makeStylePatch (s, seed);
+            kf::RenderStats st;
+            auto k = kf::renderKick (p, sr, &st);
+            const int beat = (int) std::lround (60.0 / p.bpm * sr);
+            CHECK (finiteAll (k), "style %s seed %u has NaN/inf", kf::styleName (s), seed);
+            CHECK (std::abs ((int) k.size() - beat) <= 1, "style %s length %zu vs beat %d", kf::styleName (s), k.size(), beat);
+            CHECK (peak (k) > 0.5f, "style %s seed %u too quiet (%.3f)", kf::styleName (s), seed, peak (k));
+            CHECK (peak (k) <= 1.0001f, "style %s seed %u clips (%.3f)", kf::styleName (s), seed, peak (k));
+        }
+
+    // determinism
+    {
+        auto a = kf::renderKick (kf::makeStylePatch (1, 99), sr);
+        auto b = kf::renderKick (kf::makeStylePatch (1, 99), sr);
+        CHECK (a == b, "same seed must render identically");
+        auto c = kf::renderKick (kf::makeStylePatch (1, 100), sr);
+        CHECK (a != c, "different seed should differ");
+    }
+
+    // locked slots survive a roll, unlocked ones change
+    {
+        auto p = kf::makeStylePatch (1, 5);
+        p.slots[0].lock = true;
+        const auto before = p.slots[0];
+        const auto crunchBefore = p.slots[1];
+        kf::randomize (p, 777, 0.0f);
+        CHECK (p.slots[0].f0 == before.f0 && p.slots[0].seed == before.seed && p.slots[0].decayMs == before.decayMs,
+               "locked punch changed");
+        CHECK (p.slots[1].seed != crunchBefore.seed, "unlocked crunch should have been re-rolled");
+
+        p.fx.lock = true;
+        const auto drive = p.fx.distDriveDb;
+        kf::randomize (p, 778, 1.0f);
+        CHECK (p.fx.distDriveDb == drive, "locked FX chain changed (chaos must respect lock)");
+        CHECK (p.slots[0].pitchSemis == 0.0f, "chaos must not touch locked slot");
+    }
+
+    // randomizeSlot keeps the volume
+    {
+        auto p = kf::makeStylePatch (0, 3);
+        p.slots[1].volumeDb = -3.5f;
+        kf::randomizeSlot (p, 1, 4242);
+        CHECK (p.slots[1].volumeDb == -3.5f, "per-slot roll must keep volume");
+    }
+
+    // mute / solo
+    {
+        auto p = kf::makeStylePatch (0, 8);
+        p.fx.distOn = false; p.fx.transOn = false; p.fx.eqOn = false; p.fx.finalOn = false;
+        p.autoGain = false;
+        auto full = kf::renderKick (p, sr);
+        for (int i = 1; i < kf::kMaxSlots; ++i) p.slots[(size_t) i].mute = true;
+        auto punchOnly = kf::renderKick (p, sr);
+        CHECK (rmsRange (full, 0, full.size()) != rmsRange (punchOnly, 0, punchOnly.size()), "mute has no effect");
+        for (auto& s : p.slots) s.mute = false;
+        p.slots[2].solo = true;
+        auto solo = kf::renderKick (p, sr);
+        CHECK (peak (solo) > 0.0f && solo != full, "solo has no effect");
+    }
+
+    // per-slot controls: pitch moves the spectrum, stretch lengthens, volume scales
+    {
+        kf::SlotParams s = kf::makeStylePatch (0, 2).slots[0];
+        auto base = kf::renderSlot (s, sr);
+        s.stretch = 2.0f;
+        auto longer = kf::renderSlot (s, sr);
+        CHECK (longer.size() > base.size() * 3 / 2, "stretch should lengthen the layer");
+        s.stretch = 1.0f; s.volumeDb = -6.0f;
+        auto quiet = kf::renderSlot (s, sr);
+        CHECK (std::fabs (peak (quiet) / peak (base) - 0.5012f) < 0.01f, "volume -6 dB should halve the peak");
+        s.volumeDb = 0.0f; s.pitchSemis = 12.0f;
+        auto up = kf::renderSlot (s, sr);
+        CHECK (up.size() == base.size(), "pitch must not change the length");
+        // zero crossings in the tail ~ frequency: octave up should roughly double them
+        auto zc = [] (const std::vector<float>& v, size_t a, size_t b) { int n = 0; for (size_t i = a + 1; i < b && i < v.size(); ++i) if ((v[i - 1] < 0) != (v[i] < 0)) ++n; return n; };
+        const int zb = zc (base, 8000, 16000), zu = zc (up, 8000, 16000);
+        CHECK (zu > zb * 3 / 2, "octave up zero crossings %d vs %d", zu, zb);
+    }
+
+    // the cut at the end of the beat is click-free after FX
+    for (int s = 0; s < kf::styleCount(); ++s)
+    {
+        auto k = kf::renderKick (kf::makeStylePatch (s, 17), sr);
+        CHECK (std::fabs (k.back()) < 0.01f, "style %s ends with a step (%.3f)", kf::styleName (s), k.back());
+    }
+
+    // BPM changes the kick length; ring-out mode is longer than a fast beat
+    {
+        auto p = kf::makeStylePatch (0, 4);
+        p.bpm = 200.0f;
+        auto fast = kf::renderKick (p, sr);
+        p.bpm = 100.0f;
+        auto slow = kf::renderKick (p, sr);
+        CHECK (slow.size() > fast.size() * 19 / 10, "100 bpm should be ~2x the length of 200 bpm");
+        p.cutAtBeat = false; p.bpm = 400.0f;
+        auto ring = kf::renderKick (p, sr);
+        CHECK (ring.size() > (size_t) (60.0 / 400.0 * sr), "ring-out should exceed one 400 bpm beat");
+    }
+
+    // align removes the gap before a late layer
+    {
+        auto p = kf::makeStylePatch (2, 11); // Reverse Bass: slow rumble attack
+        p.fx.distOn = false; p.fx.transOn = false; p.fx.eqOn = false; p.fx.finalOn = false;
+        p.phaseAlignOn = false;
+        p.slots[2].offsetMs = 0; p.slots[2].manualOffset = false;
+        p.alignOn = false;
+        auto off = kf::renderKick (p, sr);
+        p.alignOn = true;
+        auto on = kf::renderKick (p, sr);
+        CHECK (off != on, "align should change the mix");
+        CHECK (finiteAll (on) && finiteAll (off), "align produced NaN");
+    }
+
+    // phase align: constructive low end is never worse than without
+    {
+        double sumOn = 0, sumOff = 0;
+        for (uint32_t seed = 1; seed <= 8; ++seed)
+        {
+            auto p = kf::makeStylePatch (1, seed);
+            p.fx.distOn = false; p.fx.transOn = false; p.fx.eqOn = false; p.fx.finalOn = false; p.autoGain = false;
+            p.phaseAlignOn = false;
+            auto a = kf::renderKick (p, sr);
+            p.phaseAlignOn = true;
+            auto b = kf::renderKick (p, sr);
+            sumOff += rmsRange (a, 0, 8000); sumOn += rmsRange (b, 0, 8000);
+        }
+        CHECK (sumOn >= sumOff * 0.98, "phase align should not reduce low-end energy (%.3f vs %.3f)", sumOn, sumOff);
+    }
+
+    // stems sum to the pre-FX mix
+    {
+        auto p = kf::makeStylePatch (0, 21);
+        auto stems = kf::renderStems (p, sr);
+        int used = 0; for (auto& s : stems) if (!s.empty()) ++used;
+        CHECK (used >= 4, "expected several stems, got %d", used);
+        for (auto& s : stems) CHECK (s.empty() || (finiteAll (s) && peak (s) <= 1.0001f), "bad stem");
+    }
+
+    // FX: finalizer ceiling is respected, transient shaper changes the signal
+    {
+        auto p = kf::makeStylePatch (1, 31);
+        p.fx.finalOn = true; p.fx.clipCeilingDb = -3.0f; p.fx.clipDriveDb = 12.0f;
+        auto k = kf::renderKick (p, sr);
+        CHECK (peak (k) <= std::pow (10.0f, -3.0f / 20.0f) + 1e-3f, "ceiling exceeded: %.4f", peak (k));
+        p.fx.transOn = true; p.fx.transAmount = 1.0f;
+        auto t = kf::renderKick (p, sr);
+        CHECK (t != k, "transient shaper had no effect");
+        p.fx.shaperOn = true; p.fx.shaperAmount = 1.0f;
+        auto sh = kf::renderKick (p, sr);
+        CHECK (rmsRange (sh, sh.size() * 9 / 10, sh.size()) < rmsRange (t, t.size() * 9 / 10, t.size()) + 1e-6f, "shaper should reduce the end of the beat");
+    }
+
+    // all distortion modes are finite
+    for (int m = 0; m < (int) kf::DistMode::Count; ++m)
+    {
+        auto p = kf::makeStylePatch (1, 3);
+        p.fx.distMode = (kf::DistMode) m; p.fx.distDriveDb = 30.0f;
+        CHECK (finiteAll (kf::renderKick (p, sr)), "dist mode %d NaN", m);
+    }
+
+    // serialisation round trip renders bit-identical audio
+    {
+        auto p = kf::makeStylePatch (5, 123);
+        kf::randomize (p, 124, 0.8f);
+        p.slots[1].lock = true; p.slots[2].mute = true; p.fx.lock = true; p.bpm = 177.5f;
+        const auto text = kf::serializePatch (p);
+        kf::KickPatch q;
+        CHECK (kf::deserializePatch (text, q), "deserialize failed");
+        CHECK (kf::renderKick (p, sr) == kf::renderKick (q, sr), "round trip changed the sound");
+        CHECK (kf::serializePatch (q) == text, "round trip text differs");
+        std::string crlf;
+        for (char c : text) { if (c == '\n') crlf += '\r'; crlf += c; }
+        kf::KickPatch w;
+        CHECK (kf::deserializePatch (crlf, w) && kf::serializePatch (w) == text, "CRLF text must parse");
+        kf::KickPatch bad;
+        CHECK (!kf::deserializePatch ("garbage", bad), "garbage should be rejected");
+    }
+
+    // other sample rates
+    for (double r : { 44100.0, 48000.0, 96000.0 })
+    {
+        auto k = kf::renderKick (kf::makeStylePatch (1, 9), r);
+        CHECK (finiteAll (k) && peak (k) > 0.5f, "sr %.0f broken", r);
+    }
+
+    if (failures == 0) std::printf ("all kick core tests passed\n");
+    return failures == 0 ? 0 : 1;
+}

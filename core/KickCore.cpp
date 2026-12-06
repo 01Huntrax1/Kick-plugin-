@@ -1,0 +1,1012 @@
+#include "KickCore.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
+
+namespace kf
+{
+namespace
+{
+constexpr double kPi = 3.14159265358979323846;
+constexpr float kMaxLayerSeconds = 4.0f;
+
+inline float db2lin (float db) { return std::pow (10.0f, db / 20.0f); }
+inline float clampf (float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+float fadeShape (FadeCurve c, float u) // u: 0..1 rising
+{
+    u = clampf (u, 0.0f, 1.0f);
+    switch (c)
+    {
+        case FadeCurve::Curve:  return u * u;
+        case FadeCurve::SCurve: return u * u * (3.0f - 2.0f * u);
+        case FadeCurve::Fast:   return 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
+        case FadeCurve::Slow:   return u * u * u;
+        default:                return u;
+    }
+}
+
+// ------------------------------------------------------------- biquad ------
+struct Biquad
+{
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+
+    void set (int type, double sr, double freq, double gainDb, double q)
+    {
+        freq = std::min (std::max (freq, 10.0), sr * 0.49);
+        q = std::max (q, 0.1);
+        const double w0 = 2.0 * kPi * freq / sr, cw = std::cos (w0), sw = std::sin (w0);
+        const double A = std::pow (10.0, gainDb / 40.0);
+        const double alpha = sw / (2.0 * q);
+        double B0, B1, B2, A0, A1, A2;
+        switch (type)
+        {
+            case EqBand::LowShelf:
+            {
+                const double sq = 2.0 * std::sqrt (A) * alpha;
+                B0 = A * ((A + 1) - (A - 1) * cw + sq);
+                B1 = 2 * A * ((A - 1) - (A + 1) * cw);
+                B2 = A * ((A + 1) - (A - 1) * cw - sq);
+                A0 = (A + 1) + (A - 1) * cw + sq;
+                A1 = -2 * ((A - 1) + (A + 1) * cw);
+                A2 = (A + 1) + (A - 1) * cw - sq;
+                break;
+            }
+            case EqBand::HighShelf:
+            {
+                const double sq = 2.0 * std::sqrt (A) * alpha;
+                B0 = A * ((A + 1) + (A - 1) * cw + sq);
+                B1 = -2 * A * ((A - 1) + (A + 1) * cw);
+                B2 = A * ((A + 1) + (A - 1) * cw - sq);
+                A0 = (A + 1) - (A - 1) * cw + sq;
+                A1 = 2 * ((A - 1) - (A + 1) * cw);
+                A2 = (A + 1) - (A - 1) * cw - sq;
+                break;
+            }
+            case EqBand::LowCut:
+                B0 = (1 + cw) / 2; B1 = -(1 + cw); B2 = (1 + cw) / 2;
+                A0 = 1 + alpha; A1 = -2 * cw; A2 = 1 - alpha;
+                break;
+            case EqBand::HighCut:
+                B0 = (1 - cw) / 2; B1 = 1 - cw; B2 = (1 - cw) / 2;
+                A0 = 1 + alpha; A1 = -2 * cw; A2 = 1 - alpha;
+                break;
+            case EqBand::Notch:
+                B0 = 1; B1 = -2 * cw; B2 = 1;
+                A0 = 1 + alpha; A1 = -2 * cw; A2 = 1 - alpha;
+                break;
+            default: // Bell
+                B0 = 1 + alpha * A; B1 = -2 * cw; B2 = 1 - alpha * A;
+                A0 = 1 + alpha / A; A1 = -2 * cw; A2 = 1 - alpha / A;
+                break;
+        }
+        b0 = B0 / A0; b1 = B1 / A0; b2 = B2 / A0; a1 = A1 / A0; a2 = A2 / A0;
+    }
+
+    inline float process (float x)
+    {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return (float) y;
+    }
+};
+
+// ------------------------------------------------------------- styles ------
+struct R { float lo, hi; float pick (Rng& r) const { return r.range (lo, hi); } };
+
+struct RoleSpec
+{
+    R f0, f1, sweep, atk, dec, drv, noise, color, harm, vol;
+};
+
+struct StyleSpec
+{
+    const char* name;
+    float bpm;
+    RoleSpec punch, crunch, rumble, transient, tail;
+    bool hasTail;
+    float extraCrunchP, extraRumbleP;
+    DistMode dist;
+    R distDrive, boost;
+};
+
+const StyleSpec kStyles[] =
+{
+    { "Climax", 150,
+      { {170,230},{48,54},{28,48},{.5f,1.2f},{85,130},{1.5f,3},{0,.03f},{.2f,.4f},{0,.1f},{0,0} },
+      { {350,550},{110,150},{14,26},{.4f,.9f},{55,95},{3,7},{.05f,.15f},{.3f,.6f},{.2f,.4f},{-10,-7} },
+      { {70,88},{48,54},{60,100},{6,18},{160,250},{1.4f,2.6f},{0,0},{.2f,.3f},{0,.1f},{-5,-2} },
+      { {2500,4200},{900,1500},{2,4},{.05f,.15f},{4,8},{1,1},{.4f,.7f},{.6f,.9f},{0,0},{-14,-10} },
+      {}, false, 0.25f, 0.25f, DistMode::Soft, {4,10}, {0,2} },
+
+    { "Rawstyle", 150,
+      { {220,320},{52,60},{18,35},{.4f,1},{70,110},{3,6},{0,.05f},{.3f,.5f},{.1f,.3f},{0,0} },
+      { {450,750},{150,230},{9,20},{.3f,.8f},{60,115},{7,14},{.1f,.3f},{.4f,.8f},{.3f,.6f},{-9,-5} },
+      { {80,100},{50,58},{50,90},{10,28},{180,300},{2,4},{0,0},{.2f,.3f},{.05f,.2f},{-5,-1} },
+      { {3000,5000},{1000,1800},{1.5f,3.5f},{.05f,.1f},{3,7},{1,1},{.5f,.8f},{.7f,1},{0,0},{-13,-8} },
+      {}, false, 0.4f, 0.2f, DistMode::Hard, {8,16}, {0,3} },
+
+    { "Reverse Bass", 150,
+      { {180,250},{50,58},{20,40},{.5f,1.2f},{45,75},{2,4},{0,.03f},{.2f,.4f},{0,.1f},{-2,0} },
+      { {350,600},{110,170},{12,24},{.4f,.9f},{50,90},{4,9},{.05f,.2f},{.3f,.6f},{.2f,.4f},{-12,-8} },
+      { {58,72},{44,52},{20,50},{40,110},{200,320},{1.3f,2.4f},{0,0},{.2f,.3f},{0,.05f},{-2,2} },
+      { {2500,4500},{900,1600},{2,4},{.05f,.15f},{4,8},{1,1},{.4f,.7f},{.6f,.9f},{0,0},{-15,-11} },
+      {}, false, 0.2f, 0.3f, DistMode::Soft, {5,12}, {1,4} },
+
+    { "Zaag", 152,
+      { {200,280},{54,64},{20,38},{.4f,1},{70,115},{2.5f,5},{0,.04f},{.3f,.5f},{.1f,.3f},{0,0} },
+      { {500,900},{160,260},{12,28},{.3f,.8f},{90,170},{8,16},{.15f,.4f},{.4f,.8f},{.4f,.8f},{-8,-4} },
+      { {75,95},{52,62},{40,80},{8,24},{160,280},{2,3.5f},{0,0},{.2f,.3f},{.1f,.2f},{-6,-2} },
+      { {3000,5000},{1100,1900},{1.5f,3},{.05f,.1f},{3,6},{1,1},{.5f,.8f},{.7f,1},{0,0},{-13,-9} },
+      {}, false, 0.5f, 0.2f, DistMode::Fold, {8,18}, {0,3} },
+
+    { "Uptempo", 190,
+      { {240,340},{60,72},{12,26},{.3f,.8f},{45,72},{3,7},{0,.05f},{.3f,.5f},{.1f,.3f},{0,0} },
+      { {500,900},{170,260},{8,18},{.3f,.7f},{40,75},{8,15},{.1f,.3f},{.4f,.8f},{.3f,.6f},{-9,-5} },
+      { {85,105},{58,68},{30,60},{6,16},{100,170},{2,4},{0,0},{.2f,.3f},{0,.1f},{-6,-3} },
+      { {3200,5200},{1200,2000},{1.2f,3},{.05f,.1f},{2.5f,5},{1,1},{.5f,.8f},{.7f,1},{0,0},{-12,-8} },
+      {}, false, 0.35f, 0.15f, DistMode::Hard, {8,18}, {0,2} },
+
+    { "Gabber", 180,
+      { {260,400},{55,68},{12,25},{.3f,.8f},{100,170},{5,10},{0,.05f},{.3f,.5f},{.2f,.4f},{0,0} },
+      { {400,800},{130,200},{8,18},{.3f,.8f},{80,140},{8,16},{.1f,.3f},{.4f,.8f},{.3f,.6f},{-8,-4} },
+      { {80,100},{50,60},{30,60},{4,12},{80,140},{2,4},{0,0},{.2f,.3f},{0,.1f},{-9,-5} },
+      { {2500,4500},{900,1600},{1.5f,3.5f},{.05f,.1f},{3,6},{1,1},{.4f,.7f},{.6f,.9f},{0,0},{-14,-10} },
+      { {90,140},{50,60},{30,60},{2,8},{250,420},{3,8},{0,0},{.2f,.3f},{0,.1f},{-5,-2} },
+      true, 0.4f, 0.0f, DistMode::Hard, {14,26}, {0,2} },
+
+    { "Psy", 145,
+      { {150,210},{45,52},{30,55},{.5f,1.5f},{60,100},{1.2f,2.5f},{0,.02f},{.2f,.4f},{0,.05f},{0,0} },
+      { {300,500},{90,130},{14,28},{.4f,1},{35,65},{2,5},{.03f,.1f},{.3f,.5f},{.1f,.3f},{-14,-10} },
+      { {55,70},{44,50},{40,90},{8,25},{80,160},{1.2f,2},{0,0},{.2f,.3f},{0,.05f},{-7,-3} },
+      { {3500,6000},{1500,2600},{1.5f,3},{.05f,.1f},{3,7},{1,1},{.5f,.9f},{.7f,1},{0,0},{-12,-8} },
+      {}, false, 0.2f, 0.2f, DistMode::Soft, {2,8}, {1,4} },
+
+    { "Techno", 135,
+      { {130,190},{42,52},{35,70},{.5f,2},{110,200},{1.2f,3},{0,.02f},{.2f,.4f},{0,.05f},{0,0} },
+      { {250,450},{80,120},{15,35},{.5f,1.5f},{40,80},{2,5},{.03f,.1f},{.3f,.5f},{.05f,.2f},{-16,-11} },
+      { {50,62},{40,48},{40,90},{10,35},{150,300},{1.2f,2},{0,0},{.2f,.3f},{0,.05f},{-8,-3} },
+      { {2500,4500},{900,1500},{2,4},{.05f,.15f},{3,8},{1,1},{.3f,.6f},{.5f,.8f},{0,0},{-16,-11} },
+      {}, false, 0.15f, 0.2f, DistMode::Soft, {1,6}, {0,3} },
+
+    { "Metal", 170,
+      { {200,300},{55,68},{15,30},{.3f,.8f},{50,90},{3,7},{0,.05f},{.3f,.5f},{.1f,.3f},{0,0} },
+      { {800,1500},{200,350},{6,16},{.3f,.8f},{50,100},{8,16},{.4f,.6f},{.6f,.9f},{.3f,.6f},{-8,-4} },
+      { {80,100},{52,62},{30,60},{6,18},{100,200},{2,4},{0,0},{.2f,.3f},{0,.1f},{-7,-3} },
+      { {3500,6000},{1500,2600},{1,2.5f},{.05f,.1f},{3,6},{1,1},{.7f,.95f},{.8f,1},{0,0},{-11,-7} },
+      {}, false, 0.5f, 0.15f, DistMode::Hard, {10,20}, {0,2} },
+};
+constexpr int kNumStyles = (int) (sizeof (kStyles) / sizeof (kStyles[0]));
+
+const RoleSpec& specFor (const StyleSpec& st, Role r)
+{
+    switch (r)
+    {
+        case Role::Crunch:    return st.crunch;
+        case Role::Rumble:    return st.rumble;
+        case Role::Transient: return st.transient;
+        case Role::Tail:      return st.hasTail ? st.tail : st.rumble;
+        default:              return st.punch;
+    }
+}
+
+void rollSlotFromSpec (SlotParams& s, Role role, const RoleSpec& sp, Rng& rng, bool keepVolume)
+{
+    const float keepVol = s.volumeDb;
+    const bool keepLock = s.lock, keepMute = s.mute, keepSolo = s.solo;
+
+    s = SlotParams();
+    s.active = true;
+    s.role = role;
+    s.seed = (uint32_t) (rng.next() & 0xFFFFFFFFu);
+    s.f0 = sp.f0.pick (rng);
+    s.f1 = sp.f1.pick (rng);
+    if (s.f0 < s.f1) std::swap (s.f0, s.f1);
+    s.sweepMs = sp.sweep.pick (rng);
+    s.attackMs = sp.atk.pick (rng);
+    s.decayMs = sp.dec.pick (rng);
+    s.drive = sp.drv.pick (rng);
+    s.noise = sp.noise.pick (rng);
+    s.noiseColor = sp.color.pick (rng);
+    s.harmonic = sp.harm.pick (rng);
+    s.startPhase = rng.range (0.0f, 1.0f) < 0.5f ? 0.25f : rng.range (0.0f, 0.5f);
+    s.volumeDb = keepVolume ? keepVol : sp.vol.pick (rng);
+    s.lock = keepLock; s.mute = keepMute; s.solo = keepSolo;
+}
+
+void rollFxForStyle (FxParams& fx, const StyleSpec& st, Rng& rng)
+{
+    const bool keepLock = fx.lock;
+    fx = FxParams();
+    fx.lock = keepLock;
+    fx.distOn = true;
+    fx.distMode = st.dist;
+    fx.distDriveDb = st.distDrive.pick (rng);
+    fx.distMix = rng.range (0.7f, 1.0f);
+
+    fx.eq[0].freq = rng.range (24.0f, 32.0f);
+    fx.eq[1].on = true; fx.eq[1].freq = rng.range (90.0f, 160.0f); fx.eq[1].gainDb = rng.range (-1.5f, 3.0f);
+    fx.eq[2].on = rng.chance (0.5f); fx.eq[2].freq = rng.range (500.0f, 2200.0f);
+    fx.eq[2].gainDb = rng.range (-4.0f, 3.0f); fx.eq[2].q = rng.range (0.6f, 1.6f);
+    fx.eq[3].on = rng.chance (0.4f); fx.eq[3].freq = rng.range (4000.0f, 9000.0f); fx.eq[3].gainDb = rng.range (-3.0f, 3.0f);
+
+    fx.transOn = rng.chance (0.5f);
+    fx.transAmount = rng.range (-0.2f, 0.7f);
+    fx.shaperOn = false;
+    fx.shaperAmount = 0.0f;
+    fx.finalOn = true;
+    fx.bassBoostDb = st.boost.pick (rng);
+    fx.clipCeilingDb = -0.3f;
+    fx.clipDriveDb = rng.range (0.0f, 4.0f);
+}
+
+const StyleSpec& styleSpecAt (int i)
+{
+    return kStyles[std::min (std::max (i, 0), kNumStyles - 1)];
+}
+
+bool isFreeBuild (int styleIndex) { return styleIndex >= kNumStyles; }
+
+} // namespace
+
+// ------------------------------------------------------------ names --------
+const char* roleName (Role r)
+{
+    static const char* n[] = { "Punch", "Crunch", "Rumble", "Transient", "Tail" };
+    const int i = (int) r;
+    return (i >= 0 && i < 5) ? n[i] : "?";
+}
+
+const char* fadeCurveName (FadeCurve c)
+{
+    static const char* n[] = { "Linear", "Curve", "S-Curve", "Fast", "Slow" };
+    const int i = (int) c;
+    return (i >= 0 && i < 5) ? n[i] : "?";
+}
+
+const char* distModeName (DistMode m)
+{
+    static const char* n[] = { "Soft clip", "Hard clip", "Wavefold", "Rectify", "Asymmetric", "Crush" };
+    const int i = (int) m;
+    return (i >= 0 && i < 6) ? n[i] : "?";
+}
+
+int styleCount() { return kNumStyles + 1; }
+int freeBuildIndex() { return kNumStyles; }
+const char* styleName (int index)
+{
+    if (index == kNumStyles) return "Free Build";
+    return styleSpecAt (index).name;
+}
+
+// ---------------------------------------------------------- randomiser -----
+void randomizeFx (KickPatch& patch, uint32_t seed, float amount)
+{
+    if (patch.fx.lock) return;
+    Rng rng (seed ^ 0xA5A5F00Du);
+    FxParams& fx = patch.fx;
+    amount = clampf (amount, 0.0f, 1.0f);
+
+    fx.distOn = true;
+    fx.distMode = (DistMode) rng.irange (0, (int) DistMode::Count - 1);
+    fx.distDriveDb = rng.range (3.0f, 8.0f + 26.0f * amount);
+    fx.distMix = rng.range (0.6f, 1.0f);
+    fx.eq[1].on = true;
+    fx.eq[1].freq = rng.range (80.0f, 180.0f);
+    fx.eq[1].gainDb = rng.range (-2.0f, 4.0f) * (0.5f + amount);
+    fx.eq[2].on = rng.chance (0.6f);
+    fx.eq[2].freq = rng.range (400.0f, 2500.0f);
+    fx.eq[2].gainDb = rng.range (-5.0f, 4.0f) * (0.5f + amount);
+    fx.transOn = rng.chance (0.6f);
+    fx.transAmount = rng.range (-0.3f, 0.8f);
+    fx.bassBoostDb = rng.range (0.0f, 4.0f);
+}
+
+void randomize (KickPatch& patch, uint32_t seed, float chaos)
+{
+    Rng rng (seed);
+    chaos = clampf (chaos, 0.0f, 1.0f);
+    patch.rollSeed = seed;
+
+    if (isFreeBuild (patch.styleIndex))
+    {
+        for (int i = 0; i < kMaxSlots; ++i)
+        {
+            SlotParams& s = patch.slots[(size_t) i];
+            if (s.lock) continue;
+            const bool on = (i < 3) || rng.chance (i < 6 ? 0.7f : 0.25f);
+            if (!on) { const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo; continue; }
+            const Role role = i == 0 ? Role::Punch : (Role) rng.irange (0, (int) Role::Count - 1);
+            const StyleSpec& st = kStyles[rng.irange (0, kNumStyles - 1)];
+            rollSlotFromSpec (s, role, specFor (st, role), rng, false);
+        }
+        if (!patch.fx.lock)
+            rollFxForStyle (patch.fx, kStyles[rng.irange (0, kNumStyles - 1)], rng);
+    }
+    else
+    {
+        const StyleSpec& st = styleSpecAt (patch.styleIndex);
+        auto layout = [&] (int i, Role role, float probability)
+        {
+            SlotParams& s = patch.slots[(size_t) i];
+            if (s.lock) return;
+            if (!rng.chance (probability))
+            {
+                const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo;
+                return;
+            }
+            rollSlotFromSpec (s, role, specFor (st, role), rng, false);
+        };
+        layout (0, Role::Punch, 1.0f);
+        layout (1, Role::Crunch, 1.0f);
+        layout (2, Role::Rumble, 1.0f);
+        layout (3, Role::Transient, 1.0f);
+        layout (4, Role::Crunch, st.extraCrunchP);
+        if (st.hasTail) layout (5, Role::Tail, 1.0f);
+        else            layout (5, Role::Rumble, st.extraRumbleP);
+
+        // the second crunch / rumble sit a little lower than the first one
+        if (patch.slots[4].active && !patch.slots[4].lock) patch.slots[4].volumeDb -= 3.0f;
+        if (patch.slots[5].active && !patch.slots[5].lock && !st.hasTail) patch.slots[5].volumeDb -= 3.0f;
+
+        for (int i = 6; i < kMaxSlots; ++i)
+        {
+            SlotParams& s = patch.slots[(size_t) i];
+            if (!s.lock) { const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo; }
+        }
+        if (!patch.fx.lock)
+            rollFxForStyle (patch.fx, st, rng);
+    }
+
+    // CHAOS: extra variations that only touch what CHAOS controls.
+    if (chaos > 0.0f)
+    {
+        for (auto& s : patch.slots)
+        {
+            if (!s.active || s.lock) continue;
+            if (rng.chance (chaos)) s.pitchSemis = rng.bipolar() * 3.0f;
+            if (rng.chance (chaos)) s.stretch = std::pow (2.0f, rng.bipolar() * 0.6f);
+        }
+        if (rng.chance (chaos))
+            randomizeFx (patch, (uint32_t) rng.next(), chaos);
+    }
+}
+
+void randomizeSlot (KickPatch& patch, int slot, uint32_t seed)
+{
+    if (slot < 0 || slot >= kMaxSlots) return;
+    SlotParams& s = patch.slots[(size_t) slot];
+    if (s.lock) return;
+    Rng rng (seed);
+    const Role role = s.active ? s.role : (slot == 0 ? Role::Punch : Role::Crunch);
+    const StyleSpec& st = isFreeBuild (patch.styleIndex) ? kStyles[rng.irange (0, kNumStyles - 1)]
+                                                         : styleSpecAt (patch.styleIndex);
+    rollSlotFromSpec (s, role, specFor (st, role), rng, s.active);
+}
+
+KickPatch makeStylePatch (int styleIndex, uint32_t seed)
+{
+    KickPatch p;
+    p.styleIndex = std::min (std::max (styleIndex, 0), kNumStyles);
+    p.bpm = isFreeBuild (p.styleIndex) ? 150.0f : styleSpecAt (p.styleIndex).bpm;
+    randomize (p, seed, 0.0f);
+    return p;
+}
+
+// ------------------------------------------------------------ synthesis ----
+std::vector<float> renderSlot (const SlotParams& s, double sr)
+{
+    const float ratio = std::pow (2.0f, s.pitchSemis / 12.0f);
+    const float stretch = clampf (s.stretch, 0.25f, 8.0f);
+    const double tcSweep = std::max (0.0005, (double) s.sweepMs * stretch / 1000.0);
+    const double tcDecay = std::max (0.001, (double) s.decayMs * stretch / 1000.0);
+    const double atk = std::max (0.00005, (double) s.attackMs / 1000.0);
+
+    const double seconds = std::min ((double) kMaxLayerSeconds, std::max (0.02, tcDecay * 7.0 + atk));
+    const int n = (int) (seconds * sr);
+    std::vector<float> out ((size_t) n, 0.0f);
+
+    Rng rng (s.seed);
+    double phase = s.startPhase;
+    float lp = 0.0f;
+    const float color = clampf (s.noiseColor, 0.0f, 1.0f);
+    const float a = 0.03f + 0.95f * color * color;
+    const float nzNorm = 1.0f / std::sqrt (a / (2.0f - a));
+    const float drive = std::max (1.0f, s.drive);
+    const float driveNorm = drive > 1.001f ? 1.0f / std::tanh (drive) : 1.0f;
+    const float noiseMix = clampf (s.noise, 0.0f, 1.0f);
+    const float harm = clampf (s.harmonic, 0.0f, 1.0f);
+
+    float peak = 0.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = (double) i / sr;
+        const double f = ((double) s.f1 + ((double) s.f0 - (double) s.f1) * std::exp (-t / tcSweep)) * ratio;
+        phase += f / sr;
+        const double ph = 2.0 * kPi * phase;
+        float x = (float) std::sin (ph);
+        if (harm > 0.0f) x += harm * (float) std::sin (2.0 * ph + 0.5);
+        if (noiseMix > 0.0f)
+        {
+            lp += a * (rng.bipolar() - lp);
+            x = x * (1.0f - noiseMix) + noiseMix * lp * nzNorm * 1.2f;
+        }
+        if (drive > 1.001f) x = std::tanh (drive * x) * driveNorm;
+
+        const double att = t >= atk ? 1.0 : (t / atk);
+        const float env = (float) ((att * att * (3.0 - 2.0 * att)) * std::exp (-t / tcDecay));
+        x *= env;
+        out[(size_t) i] = x;
+        peak = std::max (peak, std::fabs (x));
+    }
+
+    // user fades
+    const int fin = (int) (s.fadeInMs * 0.001 * sr);
+    for (int i = 0; i < fin && i < n; ++i)
+        out[(size_t) i] *= fadeShape (s.fadeCurve, (float) i / (float) fin);
+    const int fout = std::min (n, (int) (s.fadeOutMs * 0.001 * sr));
+    for (int i = 0; i < fout; ++i)
+        out[(size_t) (n - 1 - i)] *= fadeShape (s.fadeCurve, (float) i / (float) fout);
+    // always declick the very end
+    const int dc = std::min (n, (int) (0.002 * sr));
+    for (int i = 0; i < dc; ++i)
+        out[(size_t) (n - 1 - i)] *= (float) i / (float) std::max (1, dc);
+
+    // normalise, then apply the slot volume
+    float pk = 0.0f;
+    for (float v : out) pk = std::max (pk, std::fabs (v));
+    const float g = (pk > 1e-9f ? 1.0f / pk : 0.0f) * db2lin (clampf (s.volumeDb, -60.0f, 10.0f));
+    for (float& v : out) v *= g;
+    (void) peak;
+    return out;
+}
+
+namespace
+{
+int onsetIndex (const std::vector<float>& v)
+{
+    float pk = 0.0f;
+    for (float x : v) pk = std::max (pk, std::fabs (x));
+    const float thr = pk * 0.05f;
+    for (size_t i = 0; i < v.size(); ++i)
+        if (std::fabs (v[i]) >= thr) return (int) i;
+    return 0;
+}
+
+std::vector<float> lowpass150 (const std::vector<float>& in, double sr)
+{
+    std::vector<float> out (in.size());
+    const float a = 1.0f - std::exp (-2.0f * (float) kPi * 150.0f / (float) sr);
+    float s1 = 0, s2 = 0;
+    for (size_t i = 0; i < in.size(); ++i)
+    {
+        s1 += a * (in[i] - s1);
+        s2 += a * (s1 - s2);
+        out[i] = s2;
+    }
+    return out;
+}
+
+struct Mixed
+{
+    std::vector<float> mix;
+    std::vector<std::vector<float>> stems; // per slot, empty when not used
+    float scale = 1.0f;
+};
+
+Mixed mixLayers (const std::array<SlotParams, kMaxSlots>& slots, const KickPatch& p, double sr,
+                 int beatLen, bool wantStems)
+{
+    Mixed res;
+    res.stems.assign (kMaxSlots, {});
+
+    bool anySolo = false;
+    for (auto& s : slots) if (s.active && s.solo) anySolo = true;
+
+    std::vector<int> used;
+    for (int i = 0; i < kMaxSlots; ++i)
+    {
+        const auto& s = slots[(size_t) i];
+        if (!s.active) continue;
+        if (anySolo ? !s.solo : s.mute) continue;
+        used.push_back (i);
+    }
+    if (used.empty()) { res.mix.assign ((size_t) std::max (1, beatLen), 0.0f); return res; }
+
+    std::vector<std::vector<float>> layers (kMaxSlots);
+    for (int i : used) layers[(size_t) i] = renderSlot (slots[(size_t) i], sr);
+
+    // reference = first punch, otherwise first used slot
+    int ref = used.front();
+    for (int i : used) if (slots[(size_t) i].role == Role::Punch) { ref = i; break; }
+    const int refOnset = onsetIndex (layers[(size_t) ref]);
+
+    std::array<int, kMaxSlots> offset{};
+    std::array<bool, kMaxSlots> flip{};
+    const float blend = p.alignBlend == 0 ? 0.5f : 1.0f;
+    const int nudge = (int) (sr * (p.alignBlend == 0 ? 0.00075 : (p.alignBlend == 1 ? 0.0015 : 0.003)));
+
+    for (int i : used)
+    {
+        const auto& s = slots[(size_t) i];
+        flip[(size_t) i] = s.flip;
+        if (s.manualOffset) { offset[(size_t) i] = (int) std::lround (s.offsetMs * 0.001 * sr); continue; }
+        if (p.alignOn && i != ref && (s.role == Role::Crunch || s.role == Role::Rumble || s.role == Role::Tail))
+            offset[(size_t) i] = (int) std::lround (blend * (float) (refOnset - onsetIndex (layers[(size_t) i])));
+    }
+
+    int length = beatLen;
+    if (!p.cutAtBeat)
+    {
+        length = 0;
+        for (int i : used)
+            length = std::max (length, (int) layers[(size_t) i].size() + std::max (0, offset[(size_t) i]));
+        length = std::min (length, (int) (kMaxLayerSeconds * sr));
+    }
+    length = std::max (length, 16);
+
+    std::vector<float> acc ((size_t) length, 0.0f);
+
+    auto place = [&] (int i, std::vector<float>* dst)
+    {
+        const auto& src = layers[(size_t) i];
+        const float sign = flip[(size_t) i] ? -1.0f : 1.0f;
+        const int off = offset[(size_t) i];
+        for (int k = 0; k < (int) src.size(); ++k)
+        {
+            const int d = k + off;
+            if (d < 0 || d >= length) continue;
+            (*dst)[(size_t) d] += sign * src[(size_t) k];
+        }
+    };
+
+    // phase alignment: pick polarity + tiny nudge that maximises low-end summing
+    std::vector<int> order { ref };
+    for (int i : used) if (i != ref) order.push_back (i);
+
+    place (ref, &acc);
+    for (size_t oi = 1; oi < order.size(); ++oi)
+    {
+        const int i = order[oi];
+        const auto& s = slots[(size_t) i];
+        if (p.phaseAlignOn && !s.manualOffset)
+        {
+            const int searchLen = std::min (length, (int) (0.25 * sr));
+            const std::vector<float> a (acc.begin(), acc.begin() + searchLen);
+            const auto accLp = lowpass150 (a, sr);
+            const auto candLp = lowpass150 (layers[(size_t) i], sr);
+
+            double best = -1e30;
+            int bestShift = 0;
+            bool bestFlip = false;
+            for (int sh = -nudge; sh <= nudge; ++sh)
+            {
+                double dot = 0.0;
+                const int off = offset[(size_t) i] + sh;
+                for (int k = 0; k < (int) candLp.size(); ++k)
+                {
+                    const int d = k + off;
+                    if (d < 0) continue;
+                    if (d >= searchLen) break;
+                    dot += (double) accLp[(size_t) d] * candLp[(size_t) k];
+                }
+                if (dot > best)  { best = dot;  bestShift = sh; bestFlip = false; }
+                if (-dot > best) { best = -dot; bestShift = sh; bestFlip = true; }
+            }
+            offset[(size_t) i] += bestShift;
+            flip[(size_t) i] = bestFlip;
+        }
+        place (i, &acc);
+    }
+
+    if (wantStems)
+        for (int i : used)
+        {
+            res.stems[(size_t) i].assign ((size_t) length, 0.0f);
+            place (i, &res.stems[(size_t) i]);
+        }
+
+    // normalise the sum so the FX see a consistent level
+    float pk = 0.0f;
+    for (float v : acc) pk = std::max (pk, std::fabs (v));
+    res.scale = pk > 1e-9f ? 0.9f / pk : 1.0f;
+    for (float& v : acc) v *= res.scale;
+    if (wantStems)
+        for (auto& st : res.stems) for (float& v : st) v *= res.scale;
+
+    res.mix = std::move (acc);
+    return res;
+}
+
+float tailLevel (const std::vector<float>& v)
+{
+    if (v.size() < 64) return 1.0f;
+    const size_t start = (size_t) ((double) v.size() * 0.8);
+    double e = 0.0;
+    for (size_t i = start; i < v.size(); ++i) e += (double) v[i] * v[i];
+    return (float) std::sqrt (e / (double) (v.size() - start));
+}
+
+float peakOf (const std::vector<float>& v)
+{
+    float pk = 0.0f;
+    for (float x : v) pk = std::max (pk, std::fabs (x));
+    return pk;
+}
+
+} // namespace
+
+// ------------------------------------------------------------------ FX ----
+void processFx (const FxParams& fx, std::vector<float>& buf, double sr, double bpm, RenderStats* stats)
+{
+    const int n = (int) buf.size();
+    if (n == 0) return;
+
+    // 1. distortion
+    if (fx.distOn && fx.distMix > 0.0f)
+    {
+        const float drive = db2lin (clampf (fx.distDriveDb, 0.0f, 48.0f));
+        const float mix = clampf (fx.distMix, 0.0f, 1.0f);
+        for (float& v : buf)
+        {
+            const float x = v * drive;
+            float y;
+            switch (fx.distMode)
+            {
+                case DistMode::Hard:    y = clampf (x, -1.0f, 1.0f); break;
+                case DistMode::Fold:
+                {
+                    float f = x;
+                    for (int k = 0; k < 8 && std::fabs (f) > 1.0f; ++k)
+                        f = f > 1.0f ? 2.0f - f : (f < -1.0f ? -2.0f - f : f);
+                    y = clampf (f, -1.0f, 1.0f);
+                    break;
+                }
+                case DistMode::Rectify: y = 0.5f * std::tanh (x) + 0.5f * (std::tanh (std::fabs (x) * 1.2f) - 0.5f); break;
+                case DistMode::Asym:    y = std::tanh (x + 0.35f) - std::tanh (0.35f); break;
+                case DistMode::Crush:
+                {
+                    const float steps = 24.0f;
+                    y = std::round (clampf (x, -1.0f, 1.0f) * steps) / steps;
+                    break;
+                }
+                default:                y = std::tanh (x); break;
+            }
+            v = v * (1.0f - mix) * 1.0f + y * mix;
+        }
+        // keep the stage from changing the overall level too much
+        const float pk = peakOf (buf);
+        if (pk > 1e-9f) for (float& v : buf) v *= 0.9f / pk;
+    }
+
+    // 2. EQ
+    if (fx.eqOn)
+    {
+        for (const auto& b : fx.eq)
+        {
+            if (!b.on) continue;
+            Biquad bq;
+            bq.set (b.type, sr, b.freq, b.gainDb, b.q);
+            for (float& v : buf) v = bq.process (v);
+        }
+    }
+
+    // 3. kick shaper: one-beat volume envelope
+    if (fx.shaperOn && fx.shaperAmount > 0.0f)
+    {
+        const double beat = 60.0 / std::max (20.0, bpm) * sr;
+        for (int i = 0; i < n; ++i)
+        {
+            const float u = clampf ((float) ((double) i / beat), 0.0f, 1.0f);
+            buf[(size_t) i] *= 1.0f - clampf (fx.shaperAmount, 0.0f, 1.0f) * std::pow (u, std::max (0.1f, fx.shaperCurve));
+        }
+    }
+
+    // 4. transient shaper
+    if (fx.transOn && std::fabs (fx.transAmount) > 1e-4f)
+    {
+        auto coef = [&] (double ms) { return (float) std::exp (-1.0 / (ms * 0.001 * sr)); };
+        const float fa = coef (0.5), fr = coef (15.0), sa = coef (20.0), sr_ = coef (120.0);
+        float ef = 0, es = 0;
+        const float amt = clampf (fx.transAmount, -1.0f, 1.0f);
+        for (float& v : buf)
+        {
+            const float ax = std::fabs (v);
+            ef = ax > ef ? fa * ef + (1 - fa) * ax : fr * ef + (1 - fr) * ax;
+            es = ax > es ? sa * es + (1 - sa) * ax : sr_ * es + (1 - sr_) * ax;
+            const float d = clampf ((ef - es) / (es + 1e-4f), -1.0f, 1.0f);
+            v *= db2lin (amt * 9.0f * std::max (0.0f, d));
+        }
+    }
+
+    // 5. finalizer: low shelf boost + clipper
+    int clipped = 0;
+    float ceilLin = 1.0f;
+    if (fx.finalOn)
+    {
+        if (std::fabs (fx.bassBoostDb) > 0.01f)
+        {
+            Biquad bq;
+            bq.set (EqBand::LowShelf, sr, 70.0, fx.bassBoostDb, 0.7);
+            for (float& v : buf) v = bq.process (v);
+        }
+        ceilLin = db2lin (clampf (fx.clipCeilingDb, -24.0f, 0.0f));
+        const float pre = db2lin (clampf (fx.clipDriveDb, 0.0f, 24.0f));
+        const float knee = 0.7f * ceilLin, span = 0.3f * ceilLin;
+        for (float& v : buf)
+        {
+            float x = v * pre;
+            const float ax = std::fabs (x);
+            if (ax > knee)
+            {
+                x = (x < 0 ? -1.0f : 1.0f) * (knee + span * std::tanh ((ax - knee) / span));
+                if (ax > ceilLin) ++clipped;
+            }
+            v = x;
+        }
+    }
+    if (stats) { stats->clippedSamples = clipped; stats->peak = peakOf (buf); }
+}
+
+// --------------------------------------------------------------- render ----
+namespace
+{
+std::vector<float> buildKick (const KickPatch& patch, double sr, RenderStats* stats, bool wantStems,
+                              std::vector<std::vector<float>>* stemsOut)
+{
+    const int beatLen = (int) std::lround (60.0 / std::max (20.0f, patch.bpm) * sr);
+    auto slots = patch.slots;
+
+    Mixed m = mixLayers (slots, patch, sr, beatLen, wantStems);
+
+    // Stretch crunch: if the beat would empty early, lengthen the crunch layers.
+    if (patch.stretchCrunch && patch.cutAtBeat)
+    {
+        for (int iter = 0; iter < 4; ++iter)
+        {
+            const float pk = peakOf (m.mix);
+            if (pk < 1e-6f || tailLevel (m.mix) >= 0.02f * pk) break;
+            bool changed = false;
+            for (auto& s : slots)
+                if (s.active && s.role == Role::Crunch && !s.lock && s.stretch < 7.0f)
+                { s.stretch *= 1.3f; changed = true; }
+            if (!changed) break;
+            m = mixLayers (slots, patch, sr, beatLen, wantStems);
+        }
+    }
+
+    std::vector<float> out = std::move (m.mix);
+    if (stemsOut) *stemsOut = std::move (m.stems);
+
+    RenderStats local;
+    processFx (patch.fx, out, sr, patch.bpm, &local);
+
+    // auto gain: level to the clipper ceiling (or 0 dBFS when the finalizer is off)
+    const float target = patch.fx.finalOn ? db2lin (clampf (patch.fx.clipCeilingDb, -24.0f, 0.0f)) : 1.0f;
+    float gainDb = 0.0f;
+    if (patch.autoGain)
+    {
+        const float pk = peakOf (out);
+        if (pk > 1e-9f)
+        {
+            const float g = target / pk;
+            for (float& v : out) v *= g;
+            gainDb = 20.0f * std::log10 (g);
+        }
+    }
+    if (std::fabs (patch.outGainDb) > 1e-4f)
+    {
+        const float g = db2lin (patch.outGainDb);
+        for (float& v : out) v *= g;
+        gainDb += patch.outGainDb;
+    }
+    // declick the end last: the FX (EQ ringing after clipping) would otherwise leave a step
+    {
+        const int fade = std::min ((int) out.size(), (int) ((patch.cutAtBeat ? 0.005 : 0.002) * sr));
+        for (int k = 0; k < fade; ++k)
+            out[out.size() - 1 - (size_t) k] *= 0.5f - 0.5f * std::cos ((float) kPi * (float) k / (float) std::max (1, fade));
+    }
+    if (stats)
+    {
+        local.peak = peakOf (out);
+        local.gainAppliedDb = gainDb;
+        local.lengthSamples = (int) out.size();
+        *stats = local;
+    }
+    return out;
+}
+} // namespace
+
+std::vector<float> renderKick (const KickPatch& patch, double sr, RenderStats* stats)
+{
+    return buildKick (patch, sr, stats, false, nullptr);
+}
+
+std::vector<std::vector<float>> renderStems (const KickPatch& patch, double sr)
+{
+    std::vector<std::vector<float>> stems;
+    buildKick (patch, sr, nullptr, true, &stems);
+    return stems;
+}
+
+// ---------------------------------------------------------------- patch io --
+std::string serializePatch (const KickPatch& p)
+{
+    std::ostringstream o;
+    o.precision (9);
+    o << "KF1\n";
+    o << "g style=" << p.styleIndex << " seed=" << p.rollSeed << " bpm=" << p.bpm
+      << " cut=" << p.cutAtBeat << " auto=" << p.autoGain << " out=" << p.outGainDb
+      << " align=" << p.alignOn << " blend=" << p.alignBlend << " phase=" << p.phaseAlignOn
+      << " scrunch=" << p.stretchCrunch << "\n";
+    for (int i = 0; i < kMaxSlots; ++i)
+    {
+        const auto& s = p.slots[(size_t) i];
+        o << "s " << i << " active=" << s.active << " role=" << (int) s.role << " seed=" << s.seed
+          << " f0=" << s.f0 << " f1=" << s.f1 << " sweep=" << s.sweepMs << " atk=" << s.attackMs
+          << " dec=" << s.decayMs << " drv=" << s.drive << " noise=" << s.noise
+          << " color=" << s.noiseColor << " harm=" << s.harmonic << " sph=" << s.startPhase
+          << " vol=" << s.volumeDb << " pitch=" << s.pitchSemis << " stretch=" << s.stretch
+          << " fin=" << s.fadeInMs << " fout=" << s.fadeOutMs << " curve=" << (int) s.fadeCurve
+          << " lock=" << s.lock << " mute=" << s.mute << " solo=" << s.solo << " flip=" << s.flip
+          << " off=" << s.offsetMs << " man=" << s.manualOffset << "\n";
+    }
+    const auto& f = p.fx;
+    o << "f lock=" << f.lock << " dist=" << f.distOn << " dmode=" << (int) f.distMode
+      << " ddrive=" << f.distDriveDb << " dmix=" << f.distMix << " eq=" << f.eqOn
+      << " shaper=" << f.shaperOn << " shamt=" << f.shaperAmount << " shcurve=" << f.shaperCurve
+      << " trans=" << f.transOn << " tamt=" << f.transAmount << " final=" << f.finalOn
+      << " boost=" << f.bassBoostDb << " ceil=" << f.clipCeilingDb << " cdrive=" << f.clipDriveDb << "\n";
+    for (int i = 0; i < kEqBands; ++i)
+    {
+        const auto& b = f.eq[(size_t) i];
+        o << "e " << i << " on=" << b.on << " type=" << b.type << " freq=" << b.freq
+          << " gain=" << b.gainDb << " q=" << b.q << "\n";
+    }
+    return o.str();
+}
+
+namespace
+{
+using KV = std::vector<std::pair<std::string, std::string>>;
+
+KV parseKV (std::istringstream& line)
+{
+    KV out;
+    std::string tok;
+    while (line >> tok)
+    {
+        const auto eq = tok.find ('=');
+        if (eq == std::string::npos) continue;
+        out.emplace_back (tok.substr (0, eq), tok.substr (eq + 1));
+    }
+    return out;
+}
+} // namespace
+
+bool deserializePatch (const std::string& text, KickPatch& p)
+{
+    std::string clean;
+    clean.reserve (text.size());
+    for (char c : text) if (c != '\r') clean.push_back (c); // tolerate CRLF files
+    std::istringstream in (clean);
+    std::string header;
+    if (!std::getline (in, header) || header != "KF1") return false;
+
+    KickPatch r;
+    std::string line;
+    while (std::getline (in, line))
+    {
+        std::istringstream ls (line);
+        std::string kind;
+        ls >> kind;
+        if (kind.empty()) continue;
+        int idx = 0;
+        if (kind == "s" || kind == "e") ls >> idx;
+        for (auto& [k, v] : parseKV (ls))
+        {
+            const double d = std::atof (v.c_str());
+            const int iv = (int) std::lround (d);
+            if (kind == "g")
+            {
+                if (k == "style") r.styleIndex = std::min (std::max (iv, 0), kNumStyles);
+                else if (k == "seed") r.rollSeed = (uint32_t) std::strtoul (v.c_str(), nullptr, 10);
+                else if (k == "bpm") r.bpm = clampf ((float) d, 20.0f, 400.0f);
+                else if (k == "cut") r.cutAtBeat = iv != 0;
+                else if (k == "auto") r.autoGain = iv != 0;
+                else if (k == "out") r.outGainDb = clampf ((float) d, -24.0f, 12.0f);
+                else if (k == "align") r.alignOn = iv != 0;
+                else if (k == "blend") r.alignBlend = std::min (std::max (iv, 0), 2);
+                else if (k == "phase") r.phaseAlignOn = iv != 0;
+                else if (k == "scrunch") r.stretchCrunch = iv != 0;
+            }
+            else if (kind == "s" && idx >= 0 && idx < kMaxSlots)
+            {
+                auto& s = r.slots[(size_t) idx];
+                if (k == "active") s.active = iv != 0;
+                else if (k == "role") s.role = (Role) std::min (std::max (iv, 0), (int) Role::Count - 1);
+                else if (k == "seed") s.seed = (uint32_t) std::strtoul (v.c_str(), nullptr, 10);
+                else if (k == "f0") s.f0 = clampf ((float) d, 20.0f, 12000.0f);
+                else if (k == "f1") s.f1 = clampf ((float) d, 20.0f, 12000.0f);
+                else if (k == "sweep") s.sweepMs = clampf ((float) d, 0.1f, 1000.0f);
+                else if (k == "atk") s.attackMs = clampf ((float) d, 0.01f, 500.0f);
+                else if (k == "dec") s.decayMs = clampf ((float) d, 0.5f, 2000.0f);
+                else if (k == "drv") s.drive = clampf ((float) d, 1.0f, 30.0f);
+                else if (k == "noise") s.noise = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "color") s.noiseColor = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "harm") s.harmonic = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "sph") s.startPhase = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "vol") s.volumeDb = clampf ((float) d, -60.0f, 10.0f);
+                else if (k == "pitch") s.pitchSemis = clampf ((float) d, -24.0f, 24.0f);
+                else if (k == "stretch") s.stretch = clampf ((float) d, 0.25f, 8.0f);
+                else if (k == "fin") s.fadeInMs = clampf ((float) d, 0.0f, 2000.0f);
+                else if (k == "fout") s.fadeOutMs = clampf ((float) d, 0.0f, 2000.0f);
+                else if (k == "curve") s.fadeCurve = (FadeCurve) std::min (std::max (iv, 0), (int) FadeCurve::Count - 1);
+                else if (k == "lock") s.lock = iv != 0;
+                else if (k == "mute") s.mute = iv != 0;
+                else if (k == "solo") s.solo = iv != 0;
+                else if (k == "flip") s.flip = iv != 0;
+                else if (k == "off") s.offsetMs = clampf ((float) d, -200.0f, 200.0f);
+                else if (k == "man") s.manualOffset = iv != 0;
+            }
+            else if (kind == "f")
+            {
+                auto& f = r.fx;
+                if (k == "lock") f.lock = iv != 0;
+                else if (k == "dist") f.distOn = iv != 0;
+                else if (k == "dmode") f.distMode = (DistMode) std::min (std::max (iv, 0), (int) DistMode::Count - 1);
+                else if (k == "ddrive") f.distDriveDb = clampf ((float) d, 0.0f, 48.0f);
+                else if (k == "dmix") f.distMix = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "eq") f.eqOn = iv != 0;
+                else if (k == "shaper") f.shaperOn = iv != 0;
+                else if (k == "shamt") f.shaperAmount = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "shcurve") f.shaperCurve = clampf ((float) d, 0.1f, 8.0f);
+                else if (k == "trans") f.transOn = iv != 0;
+                else if (k == "tamt") f.transAmount = clampf ((float) d, -1.0f, 1.0f);
+                else if (k == "final") f.finalOn = iv != 0;
+                else if (k == "boost") f.bassBoostDb = clampf ((float) d, -12.0f, 12.0f);
+                else if (k == "ceil") f.clipCeilingDb = clampf ((float) d, -24.0f, 0.0f);
+                else if (k == "cdrive") f.clipDriveDb = clampf ((float) d, 0.0f, 24.0f);
+            }
+            else if (kind == "e" && idx >= 0 && idx < kEqBands)
+            {
+                auto& b = r.fx.eq[(size_t) idx];
+                if (k == "on") b.on = iv != 0;
+                else if (k == "type") b.type = std::min (std::max (iv, 0), (int) EqBand::Notch);
+                else if (k == "freq") b.freq = clampf ((float) d, 10.0f, 20000.0f);
+                else if (k == "gain") b.gainDb = clampf ((float) d, -24.0f, 24.0f);
+                else if (k == "q") b.q = clampf ((float) d, 0.1f, 18.0f);
+            }
+        }
+    }
+    p = r;
+    return true;
+}
+
+bool writeWav24 (const std::string& path, const std::vector<float>& mono, int sampleRate)
+{
+    FILE* f = std::fopen (path.c_str(), "wb");
+    if (!f) return false;
+    const uint32_t dataBytes = (uint32_t) mono.size() * 3;
+    auto w32 = [&] (uint32_t v) { std::fwrite (&v, 4, 1, f); };
+    auto w16 = [&] (uint16_t v) { std::fwrite (&v, 2, 1, f); };
+    std::fwrite ("RIFF", 1, 4, f); w32 (36 + dataBytes);
+    std::fwrite ("WAVE", 1, 4, f);
+    std::fwrite ("fmt ", 1, 4, f); w32 (16); w16 (1); w16 (1);
+    w32 ((uint32_t) sampleRate); w32 ((uint32_t) sampleRate * 3); w16 (3); w16 (24);
+    std::fwrite ("data", 1, 4, f); w32 (dataBytes);
+    for (float v : mono)
+    {
+        const int32_t s = (int32_t) std::lround (clampf (v, -1.0f, 1.0f) * 8388607.0f);
+        const uint8_t b[3] = { (uint8_t) (s & 0xFF), (uint8_t) ((s >> 8) & 0xFF), (uint8_t) ((s >> 16) & 0xFF) };
+        std::fwrite (b, 1, 3, f);
+    }
+    std::fclose (f);
+    return true;
+}
+
+} // namespace kf

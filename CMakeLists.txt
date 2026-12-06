@@ -1,0 +1,81 @@
+cmake_minimum_required(VERSION 3.22)
+project(KickForge VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(KICKFORGE_BUILD_PLUGIN "Build the JUCE plugin (needs network once, to fetch JUCE)" ON)
+option(KICKFORGE_BUILD_TESTS  "Build core tests and the kickgen CLI" ON)
+
+# ---- core: no JUCE dependency, tested from the command line -------------------
+add_library(kickcore STATIC core/KickCore.cpp)
+target_include_directories(kickcore PUBLIC core)
+
+if(KICKFORGE_BUILD_TESTS)
+    enable_testing()
+    add_executable(kick_tests tests/test_core.cpp)
+    target_link_libraries(kick_tests PRIVATE kickcore)
+    add_test(NAME kick_core COMMAND kick_tests)
+
+    add_executable(kickgen tools/kickgen.cpp)
+    target_link_libraries(kickgen PRIVATE kickcore)
+endif()
+
+# ---- plugin ------------------------------------------------------------------
+if(KICKFORGE_BUILD_PLUGIN)
+    include(FetchContent)
+    FetchContent_Declare(JUCE
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG 8.0.6
+        GIT_SHALLOW ON)
+    FetchContent_MakeAvailable(JUCE)
+
+    set(KF_FORMATS VST3 Standalone)
+    if(APPLE)
+        list(APPEND KF_FORMATS AU)
+    endif()
+
+    juce_add_plugin(KickForge
+        COMPANY_NAME "KickForge"
+        PLUGIN_MANUFACTURER_CODE Kfrg
+        PLUGIN_CODE Kfg1
+        FORMATS ${KF_FORMATS}
+        PRODUCT_NAME "KickForge"
+        IS_SYNTH TRUE
+        NEEDS_MIDI_INPUT TRUE
+        NEEDS_MIDI_OUTPUT FALSE
+        COPY_PLUGIN_AFTER_BUILD FALSE
+        VST3_CATEGORIES Instrument Synth
+        AU_MAIN_TYPE kAudioUnitType_MusicDevice)
+
+    target_sources(KickForge PRIVATE
+        plugin/PluginProcessor.cpp
+        plugin/PluginEditor.cpp)
+
+    target_compile_definitions(KickForge PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+    if(KICKFORGE_BUILD_TESTS)
+        juce_add_console_app(KickForgeProcessorTest PRODUCT_NAME "KickForgeProcessorTest")
+        target_sources(KickForgeProcessorTest PRIVATE
+            tests/test_plugin.cpp plugin/PluginProcessor.cpp plugin/PluginEditor.cpp)
+        target_include_directories(KickForgeProcessorTest PRIVATE plugin)
+        target_compile_definitions(KickForgeProcessorTest PRIVATE
+            JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1
+            JUCE_MODULE_AVAILABLE_juce_audio_utils=1)
+        target_link_libraries(KickForgeProcessorTest PRIVATE kickcore juce::juce_audio_utils
+            juce::juce_audio_processors juce::juce_recommended_config_flags)
+        add_test(NAME plugin_processor COMMAND KickForgeProcessorTest)
+    endif()
+
+    target_link_libraries(KickForge
+        PRIVATE kickcore
+                juce::juce_audio_utils
+                juce::juce_dsp
+        PUBLIC  juce::juce_recommended_config_flags
+                juce::juce_recommended_warning_flags)
+endif()
