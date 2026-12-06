@@ -2,7 +2,13 @@ name: build
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -43,7 +49,27 @@ jobs:
           cp -R build/KickForge_artefacts/Release/AU dist/ || true
           cp -R build/KickForge_artefacts/Release/Standalone dist/ || true
 
+      - name: Zip
+        shell: bash
+        run: |
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z a ../KickForge-${{ runner.os }}.zip . ; else zip -r -q ../KickForge-${{ runner.os }}.zip . ; fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: KickForge-${{ runner.os }}
-          path: dist
+          path: KickForge-${{ runner.os }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip
+          generate_release_notes: true
