@@ -4,9 +4,12 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include "KickCore.h"
+#include "njo/NjoManagerStore.h"
 
 #include <atomic>
 #include <functional>
+#include <map>
+#include <set>
 #include <vector>
 
 class KickForgeProcessor : public juce::AudioProcessor,
@@ -60,11 +63,45 @@ public:
     bool canUndo() const { return ! undoStack.empty(); }
     bool canRedo() const { return ! redoStack.empty(); }
 
-    // ---- user presets (stored as text files)
+    // ---- shared file store (Documents/KickForge/{Presets,Samples}); ids are paths relative to the area folder
+    njo::mgr::Store& getStore() { return store; }
+    juce::File getRoot() const;
     juce::File getPresetFolder() const;
-    juce::StringArray listUserPresets() const;
-    bool saveUserPreset (const juce::String& name);
-    bool loadUserPreset (const juce::String& name);
+    juce::File getSamplesFolder() const;
+
+    // ---- Preset Bank: plain-text presets in nested folders, with favourites
+    std::vector<njo::mgr::PresetRec> listPresets() const;
+    juce::String savePreset (const juce::String& name, const juce::String& folder, const juce::String& prevId = {}); // returns the id or ""
+    bool loadPreset (const juce::String& id);
+    bool deletePreset (const juce::String& id);
+    juce::String renamePreset (const juce::String& id, const juce::String& newName);
+    bool movePreset (const juce::String& id, const juce::String& destFolder);
+    void stepPreset (int direction);
+    juce::String getCurrentPresetName() const { return currentPresetName; }
+    juce::String getCurrentPresetId() const { return currentPresetId; }
+    int missingSamplesInLastLoad() const { return lastMissing; }
+    std::set<juce::String> getFavourites() const { return store.favLoad(); }
+    bool toggleFavourite (const juce::String& key);   // "p:<preset id>" / "s:<vault id>"
+
+    // ---- Sound Vault: audio files in nested folders, ids like "samples/Kicks/boom.wav"
+    std::vector<njo::mgr::LibRec> listVault();
+    juce::String importToVault (const juce::File& source, const juce::String& folder = {}); // returns the id or ""
+    bool deleteVaultFile (const juce::String& id);
+    juce::String renameVaultFile (const juce::String& id, const juce::String& newLabel);    // returns the new id or ""
+    juce::String moveVaultFile (const juce::String& id, const juce::String& destFolderPath); // "samples/A"
+    juce::File fileForVaultId (const juce::String& id) const;
+    std::shared_ptr<const kf::SampleData> loadSampleData (const juce::File& file) const;
+    std::shared_ptr<const kf::SampleData> getVaultSample (const juce::String& id);
+
+    // ---- Sampler layers
+    bool loadVaultFileIntoSlot (int slot, const juce::String& vaultName);
+    bool loadFileIntoSlot (int slot, const juce::File& file);    // imports to the vault first
+    void clearSlot (int slot);
+    static constexpr int kSamplerSlot[2] = { 6, 7 };              // Sampler 1 / Sampler 2 pages edit these slots
+    static constexpr int kSamplerCells = 8;
+    juce::String getSamplerCell (int sampler, int cell) const { return samplerCells[(size_t) sampler][(size_t) cell]; }
+    void setSamplerCell (int sampler, int cell, const juce::String& vaultName);
+    std::atomic<float> outPeak { 0.0f };                          // for the UI meter
 
     // ---- rendering results (message thread)
     Rendered::Ptr getRendered() const { return latest; }
@@ -95,10 +132,19 @@ private:
     void parameterChanged (const juce::String& id, float newValue) override;
     void rerender();
     void pushPatchToParams();
+    int resolveSamples (kf::KickPatch&);
+    void rememberInSamplerCells (int slot, const juce::String& name);
     void startVoice (int note, float velocity);
     void notifyChanged();
 
     kf::KickPatch patch;
+    juce::String currentPresetName { "Init" }, currentPresetId;
+    njo::mgr::Store store { juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("KickForge") };
+    std::map<juce::String, double> durCache;
+    int lastMissing = 0;
+    mutable juce::AudioFormatManager formats;
+    std::map<std::string, std::shared_ptr<const kf::SampleData>> sampleCache;
+    std::array<std::array<juce::String, 8>, 2> samplerCells;
     uint32_t seedCounter = 1;
     std::vector<std::string> undoStack, redoStack;
 

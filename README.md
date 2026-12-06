@@ -20,9 +20,14 @@ You roll a kick, lock the parts you like, tweak each layer, tighten the low end 
 - **Playback:** BPM manual or follow the host, Key Track (the played note repitches the kick, root note adjustable), on-screen keyboard.
 - **Presets and undo:** user presets (saved as small text files), undo/redo, full state saved in the DAW project.
 
+- **Sampler:** two sampler layers. Drop or load audio, trim with start/end markers, level, pitch (length kept), stretch (pitch kept), fades, 8 cells. Samples are embedded in the preset and the DAW project.
+- **Preset Bank:** presets as `.njopreset` files in `Documents/KickForge/Presets` with folders, search, favourites, rename, move, overwrite.
+- **Sound Vault:** your own samples in `Documents/KickForge/Samples` with the same folder/favourite handling, load to Sampler 1 or 2.
+- **UI:** tabbed Njo-style interface (Sound, Sampler, FX), ported from the native JUCE UI of [njohrr](https://github.com/01Huntrax1/njhorr) (branch `feat/modular-fx-rack`).
+
 ### Not in this version (compared to commercial kick builders)
 
-Sample library and drag-in of your own samples, Mid/Side EQ, multiband, filter and convolver modules, 150 factory FX chains, per-part pitch-follow. The engine is synthesis-only, so it sounds different from a sample-based builder. Contributions welcome.
+Mid/Side EQ, multiband, filter and convolver modules, 150 factory FX chains, per-part pitch-follow, loop markers and stereo lanes in the sampler. No sample library is shipped; use the Sound Vault for your own sounds. The synth engine sounds different from a sample-based builder. Contributions welcome.
 
 ## Build
 
@@ -48,6 +53,7 @@ cmake --build build-core && ./build-core/kick_tests
 
 - `core/` JUCE-free engine: synthesis, styles, randomizer, align, FX, patch (de)serialisation
 - `plugin/` JUCE processor and editor
+- `plugin/njo/` theme and file store vendored from njohrr (GPL-3.0)
 - `tools/kickgen.cpp` command-line renderer
 - `tests/` engine tests and a headless processor test (`--snapshot out.png` renders the editor)
 
@@ -55,3 +61,7 @@ cmake --build build-core && ./build-core/kick_tests
 
 - Windows and macOS builds are produced by CI but I could only test the Linux build while writing this. macOS builds are unsigned, so Gatekeeper will complain until you sign/notarise them.
 - Pro Tools (AAX) is not supported.
+
+## License
+
+GPL-3.0, see `LICENSE`. `plugin/njo/` is taken from njohrr, which is GPLv3, so the whole plugin is distributed under GPLv3.

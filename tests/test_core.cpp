@@ -215,6 +215,59 @@ int main()
         CHECK (finiteAll (k) && peak (k) > 0.5f, "sr %.0f broken", r);
     }
 
+    // sampler layers
+    {
+        auto sine = [] (double f, double sec, int rate)
+        {
+            auto d = std::make_shared<kf::SampleData>();
+            d->rate = rate;
+            for (int i = 0; i < (int) (sec * rate); ++i)
+                d->mono.push_back ((float) (std::sin (2.0 * 3.14159265358979 * f * i / rate) * std::exp (-3.0 * i / (sec * rate))));
+            return d;
+        };
+        auto zc = [] (const std::vector<float>& v, size_t a, size_t b) { int n = 0; for (size_t i = a + 1; i < b && i < v.size(); ++i) if ((v[i - 1] < 0) != (v[i] < 0)) ++n; return n; };
+
+        kf::SlotParams s;
+        s.active = true; s.isSample = true; s.sampleName = "x.wav"; s.sample = sine (100.0, 0.3, 48000);
+        auto base = kf::renderSlot (s, sr);
+        CHECK (finiteAll (base) && peak (base) > 0.9f, "sample slot should normalise to ~1");
+        CHECK (std::abs ((int) base.size() - (int) (0.3 * sr)) < 200, "sample length follows rate conversion (%zu)", base.size());
+
+        s.stretch = 2.0f;
+        auto st = kf::renderSlot (s, sr);
+        CHECK (st.size() > base.size() * 19 / 10 && st.size() < base.size() * 21 / 10, "stretch 2x doubles length (%zu vs %zu)", st.size(), base.size());
+        // WSOLA keeps pitch: 100 Hz -> about 2*100*0.1 zero crossings per 0.1 s window
+        const int zBase = zc (base, 2000, 6400), zSt = zc (st, 2000, 6400);
+        CHECK (std::abs (zSt - zBase) <= 3, "stretch must keep pitch (%d vs %d zero crossings)", zSt, zBase);
+
+        s.stretch = 1.0f; s.pitchSemis = 12.0f;
+        auto up = kf::renderSlot (s, sr);
+        CHECK (std::abs ((int) up.size() - (int) base.size()) < (int) (0.02 * sr), "pitch keeps length (%zu vs %zu)", up.size(), base.size());
+        const int zUp = zc (up, 2000, 6400);
+        CHECK (zUp > zBase * 18 / 10 && zUp < zBase * 22 / 10, "octave up doubles pitch (%d vs %d)", zUp, zBase);
+
+        // trim markers cut the sample before pitch / stretch
+        s.pitchSemis = 0.0f; s.stretch = 1.0f;
+        s.sampleStart = 0.25f; s.sampleEnd = 0.75f;
+        auto trimmed = kf::renderSlot (s, sr);
+        CHECK (std::abs ((int) trimmed.size() - (int) base.size() / 2) < 200, "trim halves the layer (%zu vs %zu)", trimmed.size(), base.size());
+        s.sampleStart = 0.0f; s.sampleEnd = 1.0f;
+
+        // sample slots survive a roll, mix into the kick, and round-trip by name
+        auto p = kf::makeStylePatch (1, 3);
+        p.slots[6] = s; p.slots[6].pitchSemis = 0.0f; p.slots[6].role = kf::Role::Punch; p.slots[6].volumeDb = -2.0f;
+        kf::randomize (p, 99, 1.0f);
+        CHECK (p.slots[6].isSample && p.slots[6].sample && p.slots[6].active, "roll must keep sampler slot");
+        kf::randomizeSlot (p, 6, 5);
+        CHECK (p.slots[6].isSample, "slot re-roll must keep sampler slot");
+        auto k = kf::renderKick (p, sr);
+        CHECK (finiteAll (k) && peak (k) > 0.5f, "kick with sample layer");
+        p.slots[6].sampleName = "my kick = 100%.wav";
+        kf::KickPatch q;
+        CHECK (kf::deserializePatch (kf::serializePatch (p), q), "sample patch parses");
+        CHECK (q.slots[6].isSample && q.slots[6].sampleName == "my kick = 100%.wav" && !q.slots[6].sample, "sample name round trip (no audio)");
+    }
+
     if (failures == 0) std::printf ("all kick core tests passed\n");
     return failures == 0 ? 0 : 1;
 }

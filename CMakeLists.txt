@@ -51,7 +51,9 @@ if(KICKFORGE_BUILD_PLUGIN)
 
     target_sources(KickForge PRIVATE
         plugin/PluginProcessor.cpp
-        plugin/PluginEditor.cpp)
+        plugin/PluginEditor.cpp
+        plugin/njo/NjoTheme.cpp
+        plugin/njo/NjoManagerStore.cpp)
 
     target_compile_definitions(KickForge PUBLIC
         JUCE_WEB_BROWSER=0
@@ -62,8 +64,9 @@ if(KICKFORGE_BUILD_PLUGIN)
     if(KICKFORGE_BUILD_TESTS)
         juce_add_console_app(KickForgeProcessorTest PRODUCT_NAME "KickForgeProcessorTest")
         target_sources(KickForgeProcessorTest PRIVATE
-            tests/test_plugin.cpp plugin/PluginProcessor.cpp plugin/PluginEditor.cpp)
-        target_include_directories(KickForgeProcessorTest PRIVATE plugin)
+            tests/test_plugin.cpp plugin/PluginProcessor.cpp plugin/PluginEditor.cpp
+            plugin/njo/NjoTheme.cpp plugin/njo/NjoManagerStore.cpp)
+        target_include_directories(KickForgeProcessorTest PRIVATE plugin plugin/njo)
         target_compile_definitions(KickForgeProcessorTest PRIVATE
             JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1
             JUCE_MODULE_AVAILABLE_juce_audio_utils=1)
@@ -72,9 +75,11 @@ if(KICKFORGE_BUILD_PLUGIN)
         add_test(NAME plugin_processor COMMAND KickForgeProcessorTest)
     endif()
 
+    target_include_directories(KickForge PRIVATE plugin plugin/njo)
     target_link_libraries(KickForge
         PRIVATE kickcore
                 juce::juce_audio_utils
+                juce::juce_audio_formats
                 juce::juce_dsp
         PUBLIC  juce::juce_recommended_config_flags
                 juce::juce_recommended_warning_flags)

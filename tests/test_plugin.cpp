@@ -19,19 +19,54 @@ int main (int argc, char** argv)
     p.setPlayConfigDetails (0, 2, 44100.0, 512);
     p.prepareToPlay (44100.0, 512);
 
-    // optional: render the editor to a PNG (needs an X display on Linux): test --snapshot out.png
+    // optional: render the editor pages to PNGs (needs an X display on Linux): test --snapshot <prefix>
     if (argc > 2 && juce::String (argv[1]) == "--snapshot")
     {
-        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        // two demo samples in the vault so the sampler page has something to show
+        const auto demoDir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("kf_demo");
+        demoDir.createDirectory();
+        for (int k = 0; k < 2; ++k)
+        {
+            auto kick = kf::renderKick (kf::makeStylePatch (k == 0 ? 0 : 4, 40u + (uint32_t) k), 44100.0);
+            const auto f = demoDir.getChildFile (k == 0 ? "Demo Kick Long.wav" : "Demo Kick Short.wav");
+            p.writeKickWav (f); // writes the current kick; replace with the demo kick below
+            juce::WavAudioFormat wav; f.deleteFile();
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), 44100.0, 1u, 16, {}, 0));
+            os.release();
+            juce::AudioBuffer<float> b (1, (int) kick.size());
+            b.copyFrom (0, 0, kick.data(), (int) kick.size());
+            w->writeFromAudioSampleBuffer (b, 0, (int) kick.size());
+            p.loadFileIntoSlot (6 + k, f);
+        }
+        p.importToVault (demoDir.getChildFile ("Demo Kick Long.wav"), "Kicks");
+        p.savePreset ("Demo preset", "");
+
+        std::unique_ptr<juce::AudioProcessorEditor> base (p.createEditor());
+        auto* ed = static_cast<KickForgeEditor*> (base.get());
         ed->setVisible (true);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-        auto img = ed->createComponentSnapshot (ed->getLocalBounds());
-        juce::File f (argv[2]);
-        f.deleteFile();
-        juce::PNGImageFormat png;
-        std::unique_ptr<juce::FileOutputStream> os (f.createOutputStream());
-        png.writeImageToStream (img, *os);
-        ed = nullptr;
+        auto shot = [&] (const juce::String& name)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+            auto img = ed->createComponentSnapshot (ed->getLocalBounds());
+            juce::File f (juce::String (argv[2]) + name + ".png");
+            f.deleteFile();
+            juce::PNGImageFormat png;
+            std::unique_ptr<juce::FileOutputStream> os (f.createOutputStream());
+            png.writeImageToStream (img, *os);
+        };
+        ed->showPageForTest (0); shot ("sound");
+        ed->showPageForTest (1); shot ("sampler");
+        ed->showPageForTest (2); shot ("fx");
+        ed->showPageForTest (0);
+        ed->openOverlayForTest (0); shot ("bank");
+        ed->openOverlayForTest (1); shot ("vault");
+        base = nullptr;
+        // clean up what the demo created
+        p.deletePreset ("Demo preset.njopreset");
+        for (auto& r : p.listVault()) if (r.fname.startsWith ("Demo Kick")) p.deleteVaultFile (r.id);
+        p.getStore().folderDelete ("samples/Kicks");
+        demoDir.deleteRecursively();
         return 0;
     }
 
@@ -101,10 +136,102 @@ int main (int argc, char** argv)
     CHECK (dir.getChildFile ("stems").findChildFiles (juce::File::findFiles, false, "*.wav").size() >= 4, "several stems");
 
     // user presets
-    CHECK (p.saveUserPreset ("kf unit test"), "preset saved");
-    CHECK (p.listUserPresets().contains ("kf unit test"), "preset listed");
-    CHECK (p.loadUserPreset ("kf unit test"), "preset loaded");
-    p.getPresetFolder().getChildFile ("kf unit test.kfpreset").deleteFile();
+    {
+        const auto id = p.savePreset ("kf unit test", "");
+        CHECK (id == "kf unit test.njopreset", "preset saved");
+        bool listed = false;
+        for (auto& r : p.listPresets()) if (r.id == id) listed = true;
+        CHECK (listed, "preset listed");
+        CHECK (p.loadPreset (id), "preset loaded");
+        p.stepPreset (1);
+        CHECK (! p.getCurrentPresetName().isEmpty(), "step preset");
+        CHECK (p.deletePreset (id), "preset deleted");
+    }
+
+    // Sound Vault + sampler layers
+    {
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("kf_vault_test");
+        tmp.createDirectory();
+        const auto wavFile = tmp.getChildFile ("kf test kick.wav");
+        {
+            juce::WavAudioFormat wav;
+            wavFile.deleteFile();
+            std::unique_ptr<juce::OutputStream> os (wavFile.createOutputStream());
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), 44100.0, 1u, 16, {}, 0));
+            os.release();
+            juce::AudioBuffer<float> b (1, 8000);
+            for (int i = 0; i < 8000; ++i) b.setSample (0, i, std::sin (i * 0.02f) * std::exp (-i / 2500.0f));
+            w->writeFromAudioSampleBuffer (b, 0, 8000);
+        }
+        const auto id = p.importToVault (wavFile, "KfTest");
+        CHECK (id == "samples/KfTest/kf test kick.wav", "import into a vault folder");
+        CHECK (p.importToVault (wavFile, "KfTest") == id, "re-import of identical file is not duplicated");
+        bool listed = false;
+        for (auto& r : p.listVault()) if (r.id == id) listed = true;
+        CHECK (listed, "vault lists the file");
+
+        const auto before = p.getRendered()->kick;
+        CHECK (p.loadVaultFileIntoSlot (6, id), "load into sampler slot");
+        CHECK (p.getPatch().slots[6].isSample && p.getPatch().slots[6].active, "slot is a sampler layer");
+        CHECK (p.getRendered()->kick != before, "sampler layer changes the kick");
+        CHECK (p.getSamplerCell (0, 0) == id, "memory cell remembers the file");
+        const auto untrimmed = p.getRendered()->kick;
+        p.edit ([] (kf::KickPatch& k) { k.slots[6].sampleStart = 0.3f; k.slots[6].sampleEnd = 0.6f; });
+        CHECK (p.getRendered()->kick != untrimmed, "trim markers change the kick");
+
+        juce::MemoryBlock st2;
+        p.getStateInformation (st2);
+        p.deleteVaultFile (id); // project must not depend on the vault copy
+        KickForgeProcessor r;
+        r.prepareToPlay (44100.0, 512);
+        r.setStateInformation (st2.getData(), (int) st2.getSize());
+        CHECK (r.getPatch().slots[6].sample != nullptr && r.getPatch().slots[6].active, "state embeds sampler audio");
+        CHECK (juce::exactlyEqual (r.getPatch().slots[6].sampleStart, 0.3f), "state keeps trim markers");
+        {
+            const auto& a = r.getRendered()->kick; const auto& b = p.getRendered()->kick;
+            float maxDiff = 0; for (size_t i = 0; i < std::min (a.size(), b.size()); ++i) maxDiff = std::max (maxDiff, std::fabs (a[i] - b[i]));
+            CHECK (a.size() == b.size() && maxDiff < 0.02f, "state restores kick with sampler audio (16-bit rounding only)");
+        }
+
+        const auto id2 = p.importToVault (wavFile, "KfTest");
+        p.getVaultSample (id2);
+        const auto renamed = p.renameVaultFile (id2, "kf renamed");
+        CHECK (renamed == "samples/KfTest/kf renamed.wav", "rename vault file");
+        p.loadVaultFileIntoSlot (6, renamed);
+        const auto moved = p.moveVaultFile (renamed, "samples");
+        CHECK (moved == "samples/kf renamed.wav", "move vault file to top level");
+        CHECK (p.getPatch().slots[6].sampleName == "samples/kf renamed.wav", "move follows layers");
+        p.edit ([] (kf::KickPatch& k) { k.slots[6].volumeDb = -9.0f; });
+        p.undo();
+        CHECK (p.getPatch().slots[6].sample != nullptr, "undo keeps sampler audio");
+
+        CHECK (p.toggleFavourite ("s:" + moved), "favourite on");
+        CHECK (p.getFavourites().count ("s:" + moved) == 1, "favourite stored");
+        CHECK (! p.toggleFavourite ("s:" + moved), "favourite off");
+
+        // presets: nested folders, sampler references, missing files
+        const auto pid = p.savePreset ("kf sample preset", "KfTest");
+        CHECK (pid == "KfTest/kf sample preset.njopreset", "save preset into a folder");
+        CHECK (p.getCurrentPresetName() == "kf sample preset", "current preset name");
+        p.deleteVaultFile (moved);
+        KickForgeProcessor m; m.prepareToPlay (44100.0, 512);
+        CHECK (m.loadPreset (pid), "load preset");
+        CHECK (m.missingSamplesInLastLoad() == 1, "missing sample is reported");
+        const auto rid = m.renamePreset (pid, "kf sample preset 2");
+        CHECK (rid == "KfTest/kf sample preset 2.njopreset", "rename preset");
+        CHECK (m.movePreset (rid, ""), "move preset to top level");
+        bool found = false;
+        for (auto& pr : m.listPresets()) if (pr.id == "kf sample preset 2.njopreset") found = true;
+        CHECK (found, "preset listed after move");
+        CHECK (m.deletePreset ("kf sample preset 2.njopreset"), "delete preset");
+
+        // folders
+        CHECK (m.getStore().folderCreate ("samples", "KfTest2").isNotEmpty(), "create vault folder");
+        CHECK (m.getStore().folderDelete ("samples/KfTest2"), "delete vault folder");
+        m.getStore().folderDelete ("samples/KfTest");
+        m.getStore().folderDelete ("presets/KfTest");
+        tmp.deleteRecursively();
+    }
 
     // key tracking: an octave up plays in half the time
     p.apvts.getParameter ("keyTrack")->setValueNotifyingHost (1.0f);

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,11 +35,26 @@ enum class FadeCurve : int { Linear = 0, Curve, SCurve, Fast, Slow, Count };
 const char* roleName (Role r);
 const char* fadeCurveName (FadeCurve c);
 
+// Mono audio used by sampler layers (decoded from the Sound Vault).
+struct SampleData
+{
+    std::vector<float> mono;
+    int rate = 44100;
+};
+
 struct SlotParams
 {
     bool active = false;
     Role role = Role::Punch;
     uint32_t seed = 1;          // noise seed, so a slot always renders identically
+
+    // Sampler layer: when isSample, `sample` replaces the synthesis below.
+    // Only the name is serialised; the host resolves the audio via the vault.
+    bool isSample = false;
+    std::string sampleName;
+    std::shared_ptr<const SampleData> sample;
+    float sampleStart = 0.0f;   // trim markers, fractions of the file (0..1)
+    float sampleEnd = 1.0f;
 
     // Synthesis shape (set by the randomizer / styles)
     float f0 = 220.0f;          // start frequency (Hz)
@@ -143,7 +159,7 @@ KickPatch makeStylePatch (int styleIndex, uint32_t seed);
 // Roll new kick within the style's rules. Locked slots / locked FX stay.
 // chaos in [0,1] adds pitch/stretch/FX variations on top.
 void randomize (KickPatch& patch, uint32_t seed, float chaos = 0.0f);
-// Re-roll one slot's synthesis, keeping its volume (and lock state).
+// Re-roll one slot's synthesis, keeping its volume (and lock state). Sampler slots are left alone.
 void randomizeSlot (KickPatch& patch, int slot, uint32_t seed);
 // Re-roll only the FX chain.
 void randomizeFx (KickPatch& patch, uint32_t seed, float amount = 1.0f);
@@ -175,6 +191,10 @@ void processFx (const FxParams& fx, std::vector<float>& buf, double sampleRate, 
 // ---------------------------------------------------------------- patch io --
 std::string serializePatch (const KickPatch& patch);
 bool deserializePatch (const std::string& text, KickPatch& patch);
+
+// Time-stretch without changing pitch (WSOLA) and pitch-preserving helpers, exposed for tests.
+std::vector<float> timeStretch (const std::vector<float>& in, double factor, double sampleRate);
+std::vector<float> resample (const std::vector<float>& in, double step); // step 1 = unchanged, 2 = octave up
 
 // Minimal 24-bit PCM mono/stereo WAV writer (used by the CLI + tests).
 bool writeWav24 (const std::string& path, const std::vector<float>& mono, int sampleRate);

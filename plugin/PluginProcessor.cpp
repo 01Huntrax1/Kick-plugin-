@@ -64,6 +64,7 @@ KickForgeProcessor::KickForgeProcessor()
       apvts (*this, nullptr, "KICKFORGE", createLayout()),
       keyboardState()
 {
+    formats.registerBasicFormats();
     for (auto& v : paramValue) v = 0.0f;
     for (auto& d : paramDirty) d = false;
 
@@ -214,7 +215,7 @@ void KickForgeProcessor::undo()
     if (undoStack.empty()) return;
     redoStack.push_back (kf::serializePatch (patch));
     kf::KickPatch p;
-    if (kf::deserializePatch (undoStack.back(), p)) patch = p;
+    if (kf::deserializePatch (undoStack.back(), p)) { resolveSamples (p); patch = p; }
     undoStack.pop_back();
     pushPatchToParams(); rerender(); notifyChanged();
 }
@@ -224,7 +225,7 @@ void KickForgeProcessor::redo()
     if (redoStack.empty()) return;
     undoStack.push_back (kf::serializePatch (patch));
     kf::KickPatch p;
-    if (kf::deserializePatch (redoStack.back(), p)) patch = p;
+    if (kf::deserializePatch (redoStack.back(), p)) { resolveSamples (p); patch = p; }
     redoStack.pop_back();
     pushPatchToParams(); rerender(); notifyChanged();
 }
@@ -234,39 +235,282 @@ void KickForgeProcessor::notifyChanged()
     if (onPatchChanged) onPatchChanged();
 }
 
-// ---------------------------------------------------------------- presets ---
+// ---------------------------------------------------------------- folders ---
+juce::File KickForgeProcessor::getRoot() const
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("KickForge");
+}
+
 juce::File KickForgeProcessor::getPresetFolder() const
 {
-    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                   .getChildFile ("KickForge").getChildFile ("Presets");
-    dir.createDirectory();
-    return dir;
+    auto d = getRoot().getChildFile ("Presets");
+    d.createDirectory();
+    return d;
 }
 
-juce::StringArray KickForgeProcessor::listUserPresets() const
+juce::File KickForgeProcessor::getSamplesFolder() const
 {
-    juce::StringArray names;
-    for (auto& f : getPresetFolder().findChildFiles (juce::File::findFiles, false, "*.kfpreset"))
-        names.add (f.getFileNameWithoutExtension());
-    names.sort (true);
-    return names;
+    auto d = getRoot().getChildFile ("Samples");
+    d.createDirectory();
+    return d;
 }
 
-bool KickForgeProcessor::saveUserPreset (const juce::String& name)
+// ------------------------------------------------------------ preset bank ---
+std::vector<njo::mgr::PresetRec> KickForgeProcessor::listPresets() const
 {
-    const auto clean = juce::File::createLegalFileName (name.trim());
-    if (clean.isEmpty()) return false;
-    return getPresetFolder().getChildFile (clean + ".kfpreset").replaceWithText (kf::serializePatch (patch));
+    getPresetFolder();
+    std::vector<njo::mgr::PresetRec> out;
+    for (auto& r : store.presetsList()) if (r.kf.isNotEmpty()) out.push_back (r); // presets of other tools are ignored
+    return out;
 }
 
-bool KickForgeProcessor::loadUserPreset (const juce::String& name)
+juce::String KickForgeProcessor::savePreset (const juce::String& name, const juce::String& folder, const juce::String& prevId)
 {
-    const auto f = getPresetFolder().getChildFile (name + ".kfpreset");
+    njo::mgr::PresetRec r;
+    r.name = name.trim();
+    r.folder = folder;
+    r.saved = (juce::int64) juce::Time::currentTimeMillis();
+    r.kf = juce::String (kf::serializePatch (patch));
+    if (r.name.isEmpty()) return {};
+    getPresetFolder();
+    const auto id = store.presetSave (r, prevId);
+    if (id.isNotEmpty()) { currentPresetId = id; currentPresetName = r.name; }
+    return id;
+}
+
+bool KickForgeProcessor::loadPreset (const juce::String& id)
+{
+    const auto f = getPresetFolder().getChildFile (id);
     if (! f.existsAsFile()) return false;
+    njo::mgr::PresetRec rec;
+    if (! njo::mgr::Store::fromJson (f.loadFileAsString(), rec) || rec.kf.isEmpty()) return false;
     kf::KickPatch p;
-    if (! kf::deserializePatch (f.loadFileAsString().toStdString(), p)) return false;
+    if (! kf::deserializePatch (rec.kf.toStdString(), p)) return false;
+    lastMissing = resolveSamples (p);
     edit ([&] (kf::KickPatch& dst) { dst = p; });
+    currentPresetId = id;
+    currentPresetName = rec.name.isNotEmpty() ? rec.name : f.getFileNameWithoutExtension();
     return true;
+}
+
+bool KickForgeProcessor::deletePreset (const juce::String& id)
+{
+    const bool ok = store.presetDelete (id);
+    if (ok && currentPresetId == id) { currentPresetId = {}; currentPresetName = "Init"; }
+    return ok;
+}
+
+juce::String KickForgeProcessor::renamePreset (const juce::String& id, const juce::String& newName)
+{
+    const auto f = getPresetFolder().getChildFile (id);
+    njo::mgr::PresetRec rec;
+    if (! f.existsAsFile() || ! njo::mgr::Store::fromJson (f.loadFileAsString(), rec)) return {};
+    rec.folder = njo::mgr::parentRel (id);
+    rec.name = newName.trim();
+    if (rec.name.isEmpty()) return {};
+    const auto target = njo::mgr::joinRel (rec.folder, njo::mgr::safeFile (rec.name) + njo::mgr::presetExt);
+    if (target != id && getPresetFolder().getChildFile (target).exists()) return {};
+    const auto nid = store.presetSave (rec, id);
+    if (nid.isNotEmpty() && currentPresetId == id) { currentPresetId = nid; currentPresetName = rec.name; }
+    return nid;
+}
+
+bool KickForgeProcessor::movePreset (const juce::String& id, const juce::String& destFolder)
+{
+    const auto f = getPresetFolder().getChildFile (id);
+    njo::mgr::PresetRec rec;
+    if (! f.existsAsFile() || ! njo::mgr::Store::fromJson (f.loadFileAsString(), rec)) return false;
+    rec.id = id; rec.folder = njo::mgr::parentRel (id);
+    const auto nid = store.presetMove (rec, destFolder);
+    if (nid.isNotEmpty() && currentPresetId == id) currentPresetId = nid;
+    return nid.isNotEmpty();
+}
+
+void KickForgeProcessor::stepPreset (int direction)
+{
+    const auto list = listPresets();
+    if (list.empty()) return;
+    int i = -1;
+    for (size_t k = 0; k < list.size(); ++k) if (list[k].id == currentPresetId) i = (int) k;
+    const int n = (int) list.size();
+    i = i < 0 ? (direction > 0 ? 0 : n - 1) : (i + direction + n) % n;
+    loadPreset (list[(size_t) i].id);
+}
+
+bool KickForgeProcessor::toggleFavourite (const juce::String& key)
+{
+    auto f = store.favLoad();
+    const bool now = f.insert (key).second;
+    if (! now) f.erase (key);
+    store.favSave (f);
+    return now;
+}
+
+// ------------------------------------------------------------ sound vault ---
+juce::File KickForgeProcessor::fileForVaultId (const juce::String& id) const
+{
+    return getSamplesFolder().getChildFile (id.startsWith ("samples/") ? id.fromFirstOccurrenceOf ("samples/", false, false) : id);
+}
+
+std::vector<njo::mgr::LibRec> KickForgeProcessor::listVault()
+{
+    getSamplesFolder();
+    if (durCache.empty()) durCache = store.durLoad();
+    auto list = store.libList (durCache);
+    std::vector<njo::mgr::LibRec> out;
+    for (auto& r : list) if (r.kind == 1) out.push_back (r);
+    return out;
+}
+
+juce::String KickForgeProcessor::importToVault (const juce::File& source, const juce::String& folder)
+{
+    if (! source.existsAsFile()) return {};
+    getSamplesFolder();
+    // a file that already lives in the vault is just referenced
+    const auto rel = source.getRelativePathFrom (getSamplesFolder()).replace ("\\", "/");
+    if (source.isAChildOf (getSamplesFolder()) && ! rel.startsWith ("..")) return "samples/" + rel;
+    const auto existing = listVault();
+    bool dup = false;
+    return store.libAdd (1, folder, source, existing, dup);
+}
+
+bool KickForgeProcessor::deleteVaultFile (const juce::String& id)
+{
+    sampleCache.erase (id.toStdString());
+    njo::mgr::LibRec r;
+    r.id = id; r.kind = 1; r.folder = njo::mgr::parentRel (id.fromFirstOccurrenceOf ("samples/", false, false));
+    r.fname = njo::mgr::leafRel (id);
+    return store.libDelete (r);
+}
+
+namespace
+{
+void retarget (std::array<kf::SlotParams, kf::kMaxSlots>& slots, std::array<std::array<juce::String, 8>, 2>& cells,
+               std::map<std::string, std::shared_ptr<const kf::SampleData>>& cache, const juce::String& from, const juce::String& to)
+{
+    for (auto& s : slots) if (s.isSample && s.sampleName == from.toStdString()) s.sampleName = to.toStdString();
+    for (auto& row : cells) for (auto& c : row) if (c == from) c = to;
+    auto it = cache.find (from.toStdString());
+    if (it != cache.end()) { cache[to.toStdString()] = it->second; cache.erase (from.toStdString()); }
+}
+} // namespace
+
+juce::String KickForgeProcessor::renameVaultFile (const juce::String& id, const juce::String& newLabel)
+{
+    njo::mgr::LibRec r;
+    r.id = id; r.kind = 1;
+    const auto rel = id.fromFirstOccurrenceOf ("samples/", false, false);
+    r.folder = njo::mgr::parentRel (rel);
+    r.fname = njo::mgr::leafRel (rel);
+    const auto nid = store.libRename (r, newLabel);
+    if (nid.isNotEmpty() && nid != id) retarget (patch.slots, samplerCells, sampleCache, id, nid);
+    return nid;
+}
+
+juce::String KickForgeProcessor::moveVaultFile (const juce::String& id, const juce::String& destFolderPath)
+{
+    njo::mgr::LibRec r;
+    r.id = id; r.kind = 1;
+    const auto rel = id.fromFirstOccurrenceOf ("samples/", false, false);
+    r.folder = njo::mgr::parentRel (rel);
+    r.fname = njo::mgr::leafRel (rel);
+    const auto nid = store.libMove (r, destFolderPath);
+    if (nid.isNotEmpty() && nid != id) retarget (patch.slots, samplerCells, sampleCache, id, nid);
+    return nid;
+}
+
+std::shared_ptr<const kf::SampleData> KickForgeProcessor::loadSampleData (const juce::File& file) const
+{
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr || reader->lengthInSamples <= 0) return nullptr;
+    const int n = (int) std::min<juce::int64> (reader->lengthInSamples, (juce::int64) (reader->sampleRate * 15.0));
+    juce::AudioBuffer<float> buf ((int) std::max (1u, reader->numChannels), n);
+    reader->read (&buf, 0, n, 0, true, true);
+    auto d = std::make_shared<kf::SampleData>();
+    d->rate = (int) std::lround (reader->sampleRate);
+    d->mono.assign ((size_t) n, 0.0f);
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+    {
+        const float* r = buf.getReadPointer (ch);
+        for (int i = 0; i < n; ++i) d->mono[(size_t) i] += r[i] / (float) buf.getNumChannels();
+    }
+    return d;
+}
+
+std::shared_ptr<const kf::SampleData> KickForgeProcessor::getVaultSample (const juce::String& id)
+{
+    const auto key = id.toStdString();
+    auto it = sampleCache.find (key);
+    if (it != sampleCache.end()) return it->second;
+    auto d = loadSampleData (fileForVaultId (id));
+    if (d) sampleCache[key] = d;
+    return d;
+}
+
+int KickForgeProcessor::resolveSamples (kf::KickPatch& p)
+{
+    int missing = 0;
+    for (auto& s : p.slots)
+    {
+        if (! s.isSample || s.sample != nullptr) continue;
+        s.sample = getVaultSample (juce::String (s.sampleName));
+        if (s.sample == nullptr) { ++missing; s.active = false; } // keep the settings, silence the layer
+    }
+    return missing;
+}
+
+// ---------------------------------------------------------- sampler layers ---
+void KickForgeProcessor::rememberInSamplerCells (int slot, const juce::String& name)
+{
+    for (int sm = 0; sm < 2; ++sm)
+    {
+        if (kSamplerSlot[sm] != slot) continue;
+        auto& cells = samplerCells[(size_t) sm];
+        for (auto& c : cells) if (c == name) return;
+        for (auto& c : cells) if (c.isEmpty()) { c = name; return; }
+        cells[0] = name; // all full: replace the first
+        return;
+    }
+}
+
+void KickForgeProcessor::setSamplerCell (int sampler, int cell, const juce::String& vaultName)
+{
+    if (sampler < 0 || sampler > 1 || cell < 0 || cell >= kSamplerCells) return;
+    samplerCells[(size_t) sampler][(size_t) cell] = vaultName;
+    notifyChanged();
+}
+
+bool KickForgeProcessor::loadVaultFileIntoSlot (int slot, const juce::String& vaultName)
+{
+    if (slot < 0 || slot >= kf::kMaxSlots) return false;
+    auto data = getVaultSample (vaultName);
+    if (data == nullptr) return false;
+    edit ([&] (kf::KickPatch& p)
+    {
+        auto& s = p.slots[(size_t) slot];
+        const bool wasSample = s.isSample;
+        if (! wasSample) { const auto keepLock = s.lock; s = kf::SlotParams(); s.lock = keepLock; s.role = slot == 0 ? kf::Role::Punch : kf::Role::Crunch; }
+        if (s.sampleName != vaultName.toStdString()) { s.sampleStart = 0.0f; s.sampleEnd = 1.0f; }
+        s.isSample = true;
+        s.active = true;
+        s.sampleName = vaultName.toStdString();
+        s.sample = data;
+        s.seed = 1;
+    });
+    rememberInSamplerCells (slot, vaultName);
+    return true;
+}
+
+bool KickForgeProcessor::loadFileIntoSlot (int slot, const juce::File& file)
+{
+    const auto name = importToVault (file);
+    return name.isNotEmpty() && loadVaultFileIntoSlot (slot, name);
+}
+
+void KickForgeProcessor::clearSlot (int slot)
+{
+    if (slot < 0 || slot >= kf::kMaxSlots) return;
+    edit ([slot] (kf::KickPatch& p) { auto& s = p.slots[(size_t) slot]; const auto lock = s.lock; s = kf::SlotParams(); s.lock = lock; });
 }
 
 // -------------------------------------------------------------- rendering ---
@@ -456,6 +700,10 @@ void KickForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             for (auto& v : voices) if (v.active) v.releasing = true;
     }
     renderVoices (pos, numSamples - pos);
+
+    float pk = 0.0f;
+    for (int ch = 0; ch < numCh; ++ch) pk = std::max (pk, buffer.getMagnitude (ch, 0, numSamples));
+    outPeak.store (std::max (pk, outPeak.load() * 0.9f));
 }
 
 // ------------------------------------------------------------------ state ---
@@ -465,6 +713,27 @@ void KickForgeProcessor::getStateInformation (juce::MemoryBlock& dest)
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     if (xml == nullptr) return;
     xml->createNewChildElement ("KickPatch")->addTextElement (juce::String (kf::serializePatch (patch)));
+    xml->setAttribute ("presetName", currentPresetName);
+
+    // sampler audio travels with the project (16-bit mono), like a per-instance sound memory
+    std::vector<std::string> done;
+    for (const auto& s : patch.slots)
+    {
+        if (! s.isSample || s.sample == nullptr) continue;
+        if (std::find (done.begin(), done.end(), s.sampleName) != done.end()) continue;
+        done.push_back (s.sampleName);
+        std::vector<juce::int16> pcm (s.sample->mono.size());
+        for (size_t i = 0; i < pcm.size(); ++i)
+            pcm[i] = (juce::int16) juce::jlimit (-32767, 32767, (int) std::lround (s.sample->mono[i] * 32767.0f));
+        auto* e = xml->createNewChildElement ("Sample");
+        e->setAttribute ("name", juce::String (s.sampleName));
+        e->setAttribute ("rate", s.sample->rate);
+        e->addTextElement (juce::Base64::toBase64 (pcm.data(), pcm.size() * sizeof (juce::int16)));
+    }
+    for (int sm = 0; sm < 2; ++sm)
+        for (int i = 0; i < kSamplerCells; ++i)
+            if (samplerCells[(size_t) sm][(size_t) i].isNotEmpty())
+                xml->setAttribute ("cell" + juce::String (sm) + "_" + juce::String (i), samplerCells[(size_t) sm][(size_t) i]);
     copyXmlToBinary (*xml, dest);
 }
 
@@ -479,11 +748,29 @@ void KickForgeProcessor::setStateInformation (const void* data, int size)
         havePatch = kf::deserializePatch (pe->getAllSubText().toStdString(), p);
     xml->removeChildElement (xml->getChildByName ("KickPatch"), true);
 
+    for (auto* e : xml->getChildWithTagNameIterator ("Sample"))
+    {
+        juce::MemoryOutputStream mo;
+        if (! juce::Base64::convertFromBase64 (mo, e->getAllSubText())) continue;
+        auto d = std::make_shared<kf::SampleData>();
+        d->rate = e->getIntAttribute ("rate", 44100);
+        const auto* pcm = static_cast<const juce::int16*> (mo.getData());
+        d->mono.resize (mo.getDataSize() / sizeof (juce::int16));
+        for (size_t i = 0; i < d->mono.size(); ++i) d->mono[i] = (float) pcm[i] / 32767.0f;
+        sampleCache[e->getStringAttribute ("name").toStdString()] = d;
+    }
+    while (auto* e = xml->getChildByName ("Sample")) xml->removeChildElement (e, true);
+
+    currentPresetName = xml->getStringAttribute ("presetName", "Init");
+    for (int sm = 0; sm < 2; ++sm)
+        for (int i = 0; i < kSamplerCells; ++i)
+            samplerCells[(size_t) sm][(size_t) i] = xml->getStringAttribute ("cell" + juce::String (sm) + "_" + juce::String (i));
+
     {
         const juce::ScopedValueSetter<bool> guard (applyingToParams, true);
         apvts.replaceState (juce::ValueTree::fromXml (*xml));
     }
-    if (havePatch) patch = p;
+    if (havePatch) { lastMissing = resolveSamples (p); patch = p; }
     undoStack.clear(); redoStack.clear();
     pushPatchToParams();
     rerender();

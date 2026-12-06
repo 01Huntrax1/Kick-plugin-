@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <sstream>
 
@@ -317,7 +318,7 @@ void randomize (KickPatch& patch, uint32_t seed, float chaos)
         for (int i = 0; i < kMaxSlots; ++i)
         {
             SlotParams& s = patch.slots[(size_t) i];
-            if (s.lock) continue;
+            if (s.lock || s.isSample) continue;
             const bool on = (i < 3) || rng.chance (i < 6 ? 0.7f : 0.25f);
             if (!on) { const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo; continue; }
             const Role role = i == 0 ? Role::Punch : (Role) rng.irange (0, (int) Role::Count - 1);
@@ -333,7 +334,7 @@ void randomize (KickPatch& patch, uint32_t seed, float chaos)
         auto layout = [&] (int i, Role role, float probability)
         {
             SlotParams& s = patch.slots[(size_t) i];
-            if (s.lock) return;
+            if (s.lock || s.isSample) return;
             if (!rng.chance (probability))
             {
                 const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo;
@@ -356,7 +357,7 @@ void randomize (KickPatch& patch, uint32_t seed, float chaos)
         for (int i = 6; i < kMaxSlots; ++i)
         {
             SlotParams& s = patch.slots[(size_t) i];
-            if (!s.lock) { const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo; }
+            if (!s.lock && !s.isSample) { const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo; }
         }
         if (!patch.fx.lock)
             rollFxForStyle (patch.fx, st, rng);
@@ -380,7 +381,7 @@ void randomizeSlot (KickPatch& patch, int slot, uint32_t seed)
 {
     if (slot < 0 || slot >= kMaxSlots) return;
     SlotParams& s = patch.slots[(size_t) slot];
-    if (s.lock) return;
+    if (s.lock || s.isSample) return;
     Rng rng (seed);
     const Role role = s.active ? s.role : (slot == 0 ? Role::Punch : Role::Crunch);
     const StyleSpec& st = isFreeBuild (patch.styleIndex) ? kStyles[rng.irange (0, kNumStyles - 1)]
@@ -398,7 +399,10 @@ KickPatch makeStylePatch (int styleIndex, uint32_t seed)
 }
 
 // ------------------------------------------------------------ synthesis ----
-std::vector<float> renderSlot (const SlotParams& s, double sr)
+namespace
+{
+std::vector<float> sampleSlot (const SlotParams& s, double sr);
+std::vector<float> synthSlot (const SlotParams& s, double sr)
 {
     const float ratio = std::pow (2.0f, s.pitchSemis / 12.0f);
     const float stretch = clampf (s.stretch, 0.25f, 8.0f);
@@ -421,7 +425,6 @@ std::vector<float> renderSlot (const SlotParams& s, double sr)
     const float noiseMix = clampf (s.noise, 0.0f, 1.0f);
     const float harm = clampf (s.harmonic, 0.0f, 1.0f);
 
-    float peak = 0.0f;
     for (int i = 0; i < n; ++i)
     {
         const double t = (double) i / sr;
@@ -441,8 +444,13 @@ std::vector<float> renderSlot (const SlotParams& s, double sr)
         const float env = (float) ((att * att * (3.0 - 2.0 * att)) * std::exp (-t / tcDecay));
         x *= env;
         out[(size_t) i] = x;
-        peak = std::max (peak, std::fabs (x));
     }
+    return out;
+}
+
+void finishSlot (std::vector<float>& out, const SlotParams& s, double sr)
+{
+    const int n = (int) out.size();
 
     // user fades
     const int fin = (int) (s.fadeInMs * 0.001 * sr);
@@ -461,9 +469,16 @@ std::vector<float> renderSlot (const SlotParams& s, double sr)
     for (float v : out) pk = std::max (pk, std::fabs (v));
     const float g = (pk > 1e-9f ? 1.0f / pk : 0.0f) * db2lin (clampf (s.volumeDb, -60.0f, 10.0f));
     for (float& v : out) v *= g;
-    (void) peak;
+}
+} // namespace
+
+std::vector<float> renderSlot (const SlotParams& s, double sr)
+{
+    std::vector<float> out = (s.isSample && s.sample) ? sampleSlot (s, sr) : synthSlot (s, sr);
+    finishSlot (out, s, sr);
     return out;
 }
+
 
 namespace
 {
@@ -833,7 +848,153 @@ std::vector<std::vector<float>> renderStems (const KickPatch& patch, double sr)
     return stems;
 }
 
+
+// ------------------------------------------------------------- sampler -----
+std::vector<float> resample (const std::vector<float>& in, double step)
+{
+    if (in.empty() || step <= 0.0) return {};
+    if (std::fabs (step - 1.0) < 1e-9) return in;
+    const size_t n = in.size();
+    const size_t outN = (size_t) std::max (1.0, std::floor ((double) (n - 1) / step) + 1.0);
+    std::vector<float> src;
+    const std::vector<float>* p = &in;
+    if (step > 1.25) // cheap anti-alias for big upward steps: moving average of ~step samples
+    {
+        const int w = std::min (16, (int) std::lround (step));
+        src.resize (n);
+        double acc = 0.0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            acc += in[i];
+            if (i >= (size_t) w) acc -= in[i - (size_t) w];
+            src[i] = (float) (acc / std::min ((size_t) w, i + 1));
+        }
+        p = &src;
+    }
+    const auto& x = *p;
+    auto at = [&] (long i) { return i < 0 ? x[0] : (i >= (long) n ? x[n - 1] : x[(size_t) i]); };
+    std::vector<float> out (outN);
+    for (size_t k = 0; k < outN; ++k)
+    {
+        const double pos = (double) k * step;
+        const long i = (long) pos;
+        const float t = (float) (pos - (double) i);
+        const float y0 = at (i - 1), y1 = at (i), y2 = at (i + 1), y3 = at (i + 2);
+        out[k] = y1 + 0.5f * t * (y2 - y0 + t * (2.0f * y0 - 5.0f * y1 + 4.0f * y2 - y3 + t * (3.0f * (y1 - y2) + y3 - y0)));
+    }
+    return out;
+}
+
+std::vector<float> timeStretch (const std::vector<float>& in, double factor, double sr)
+{
+    if (in.empty()) return {};
+    if (std::fabs (factor - 1.0) < 1e-3) return in;
+    factor = std::min (std::max (factor, 0.1), 16.0);
+
+    int N = (int) std::lround (0.04 * sr);
+    N += N & 1;
+    const int Hs = N / 2;
+    const double Ha = (double) Hs / factor;
+    const int tol = N / 4;
+    const long inN = (long) in.size();
+    const size_t outLen = (size_t) std::max (1.0, std::floor ((double) inN * factor));
+
+    std::vector<float> win ((size_t) N), win0 ((size_t) N);
+    for (int i = 0; i < N; ++i)
+    {
+        win[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * (float) kPi * (float) i / (float) N);
+        win0[(size_t) i] = i < Hs ? 1.0f : win[(size_t) i]; // keep the very first transient intact
+    }
+    auto at = [&] (long i) { return (i >= 0 && i < inN) ? in[(size_t) i] : 0.0f; };
+
+    std::vector<float> out (outLen + (size_t) N, 0.0f);
+    long prevPos = 0;
+    for (size_t k = 0; k * (size_t) Hs < outLen; ++k)
+    {
+        long pos = 0;
+        if (k > 0)
+        {
+            const long target = (long) std::lround ((double) k * Ha);
+            if (target >= inN) break;
+            const long lo = std::max (0L, target - tol), hi = std::min (inN - 1, target + tol);
+            double best = -1e30;
+            pos = std::min (hi, std::max (lo, target));
+            for (long c = lo; c <= hi; ++c)
+            {
+                double dot = 0.0, e = 1e-9;
+                for (int i = 0; i < N; i += 4)
+                {
+                    const float a = at (prevPos + Hs + i), b = at (c + i);
+                    dot += (double) a * b; e += (double) b * b;
+                }
+                const double score = dot / std::sqrt (e);
+                if (score > best) { best = score; pos = c; }
+            }
+        }
+        const auto& w = k == 0 ? win0 : win;
+        const size_t o = k * (size_t) Hs;
+        for (int i = 0; i < N; ++i) out[o + (size_t) i] += w[(size_t) i] * at (pos + i);
+        prevPos = pos;
+    }
+    out.resize (outLen);
+    return out;
+}
+
+namespace
+{
+std::vector<float> sampleSlot (const SlotParams& s, double sr)
+{
+    const auto& d = *s.sample;
+    if (d.mono.empty()) return std::vector<float> ((size_t) (0.02 * sr), 0.0f);
+
+    const size_t n = d.mono.size();
+    const size_t a = (size_t) (clampf (s.sampleStart, 0.0f, 1.0f) * (float) n);
+    size_t b = (size_t) (clampf (s.sampleEnd, 0.0f, 1.0f) * (float) n);
+    if (b < a + 16) b = std::min (n, a + 16);
+    std::vector<float> x = resample (std::vector<float> (d.mono.begin() + (long) std::min (a, n - 1), d.mono.begin() + (long) std::max (b, std::min (a, n - 1) + 1)), (double) d.rate / sr);
+    const double p = std::pow (2.0, (double) s.pitchSemis / 12.0);
+    if (std::fabs (p - 1.0) > 1e-4) x = resample (x, p);
+    const double f = (double) clampf (s.stretch, 0.25f, 8.0f) * p; // net length = stretch, pitch = p
+    x = timeStretch (x, f, sr);
+    const size_t cap = (size_t) (kMaxLayerSeconds * sr);
+    if (x.size() > cap) x.resize (cap);
+    if (x.size() < 16) x.resize (16, 0.0f);
+    return x;
+}
+} // namespace
+
 // ---------------------------------------------------------------- patch io --
+namespace
+{
+std::string encodeToken (const std::string& in)
+{
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : in)
+    {
+        if (c <= ' ' || c == '%' || c == '=' || c >= 127) { out += '%'; out += hex[c >> 4]; out += hex[c & 15]; }
+        else out += (char) c;
+    }
+    return out.empty() ? "%00" : out; // keep the token non-empty; %00 decodes to nothing
+}
+
+std::string decodeToken (const std::string& in)
+{
+    std::string out;
+    for (size_t i = 0; i < in.size(); ++i)
+    {
+        if (in[i] == '%' && i + 2 < in.size() + 0 && std::isxdigit ((unsigned char) in[i + 1]) && std::isxdigit ((unsigned char) in[i + 2]))
+        {
+            const int v = (int) std::strtol (in.substr (i + 1, 2).c_str(), nullptr, 16);
+            if (v != 0) out += (char) v;
+            i += 2;
+        }
+        else out += in[i];
+    }
+    return out;
+}
+} // namespace
+
 std::string serializePatch (const KickPatch& p)
 {
     std::ostringstream o;
@@ -853,7 +1014,8 @@ std::string serializePatch (const KickPatch& p)
           << " vol=" << s.volumeDb << " pitch=" << s.pitchSemis << " stretch=" << s.stretch
           << " fin=" << s.fadeInMs << " fout=" << s.fadeOutMs << " curve=" << (int) s.fadeCurve
           << " lock=" << s.lock << " mute=" << s.mute << " solo=" << s.solo << " flip=" << s.flip
-          << " off=" << s.offsetMs << " man=" << s.manualOffset << "\n";
+          << " off=" << s.offsetMs << " man=" << s.manualOffset
+          << " sst=" << s.sampleStart << " sen=" << s.sampleEnd << " smp=" << s.isSample << " sname=" << encodeToken (s.sampleName) << "\n";
     }
     const auto& f = p.fx;
     o << "f lock=" << f.lock << " dist=" << f.distOn << " dmode=" << (int) f.distMode
@@ -952,6 +1114,10 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "flip") s.flip = iv != 0;
                 else if (k == "off") s.offsetMs = clampf ((float) d, -200.0f, 200.0f);
                 else if (k == "man") s.manualOffset = iv != 0;
+                else if (k == "smp") s.isSample = iv != 0;
+                else if (k == "sst") s.sampleStart = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "sen") s.sampleEnd = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "sname") s.sampleName = decodeToken (v);
             }
             else if (kind == "f")
             {
