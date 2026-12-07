@@ -1,10 +1,10 @@
-# KickForge
+# Cetanu
 
 A kick-drum builder plugin for harder styles (rawstyle, hardstyle, reverse bass, gabber, ...), written in C++ with [JUCE](https://juce.com). Formats: **VST3**, **AU** (macOS) and **Standalone**.
 
 You roll a kick, lock the parts you like, tweak each layer, tighten the low end with Align / Phase align, run it through an FX rack and drag it into your DAW.
 
-> KickForge is an independent project. It is inspired by the workflow of "kick builder" style plugins but contains none of their code or samples. All sounds are **synthesised** by the engine in `core/`.
+> Cetanu is an independent project. It is inspired by the workflow of "kick builder" style plugins but contains none of their code or samples. All sounds are **synthesised** by the engine in `core/`.
 
 ## Features
 
@@ -22,8 +22,8 @@ You roll a kick, lock the parts you like, tweak each layer, tighten the low end 
 - **Presets and undo:** user presets (saved as small text files), undo/redo, full state saved in the DAW project.
 
 - **Sample source:** every layer has a SOURCE switch (Synth or Sample). Switching keeps the other source, so you can flip back and forth. Drop audio on a row or pick it from the Sound Vault. The SAMPLE tab edits the chosen layer: trim markers, level, pitch (length kept), stretch (pitch kept), fades, 8 memory cells. Randomize leaves sample layers alone. Samples are embedded in the preset and the DAW project.
-- **Preset Bank:** presets as `.njopreset` files in `Documents/KickForge/Presets` with folders, search, favourites, rename, move, overwrite.
-- **Sound Vault:** your own samples in `Documents/KickForge/Samples` with the same folder/favourite handling, load into any layer.
+- **Preset Bank:** presets as `.njopreset` files in `Documents/Cetanu/Presets` with folders, search, favourites, rename, move, overwrite.
+- **Sound Vault:** your own samples in `Documents/Cetanu/Samples` with the same folder/favourite handling, load into any layer.
 - **UI:** tabbed Njo-style interface (Sound, Sample, FX), ported from the native JUCE UI of [njohrr](https://github.com/01Huntrax1/njhorr) (branch `feat/modular-fx-rack`).
 
 ### Not in this version (compared to commercial kick builders)
@@ -40,12 +40,12 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure      # on Linux headless: xvfb-run -a ctest ...
 ```
 
-JUCE is fetched automatically on the first configure. Plugins end up in `build/KickForge_artefacts/Release/`. GitHub Actions builds macOS, Windows and Linux on every push.
+JUCE is fetched automatically on the first configure. Plugins end up in `build/Cetanu_artefacts/Release/`. GitHub Actions builds macOS, Windows and Linux on every push.
 
 Only want the engine and tests (no JUCE, no network)?
 
 ```bash
-cmake -S . -B build-core -DKICKFORGE_BUILD_PLUGIN=OFF
+cmake -S . -B build-core -DCETANU_BUILD_PLUGIN=OFF
 cmake --build build-core && ./build-core/kick_tests
 ./build-core/kickgen --style Rawstyle --seed 42 --out kick.wav --stems ./parts
 ```

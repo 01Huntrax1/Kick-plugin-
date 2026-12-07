@@ -1,4 +1,4 @@
-// KickForge layer FX rack: eight small, deterministic effects that run per layer.
+// Cetanu layer FX rack: eight small, deterministic effects that run per layer.
 // Every effect has up to six normalised (0..1) parameters, an optional mode, and the
 // common Mix / Trim controls. The meaning and the range of the knobs live in one place
 // (fxTypeInfo, mapping helpers, fxParamText) so the UI can stay generic.

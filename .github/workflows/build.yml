@@ -45,20 +45,20 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp -R build/KickForge_artefacts/Release/VST3 dist/ || true
-          cp -R build/KickForge_artefacts/Release/AU dist/ || true
-          cp -R build/KickForge_artefacts/Release/Standalone dist/ || true
+          cp -R build/Cetanu_artefacts/Release/VST3 dist/ || true
+          cp -R build/Cetanu_artefacts/Release/AU dist/ || true
+          cp -R build/Cetanu_artefacts/Release/Standalone dist/ || true
 
       - name: Zip
         shell: bash
         run: |
           cd dist
-          if [ "$RUNNER_OS" = "Windows" ]; then 7z a ../KickForge-${{ runner.os }}.zip . ; else zip -r -q ../KickForge-${{ runner.os }}.zip . ; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then 7z a ../Cetanu-${{ runner.os }}.zip . ; else zip -r -q ../Cetanu-${{ runner.os }}.zip . ; fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: KickForge-${{ runner.os }}
-          path: KickForge-${{ runner.os }}.zip
+          name: Cetanu-${{ runner.os }}
+          path: Cetanu-${{ runner.os }}.zip
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

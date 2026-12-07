@@ -58,13 +58,13 @@ class WaveformView : public juce::Component
 {
 public:
     enum Mode { Parts = 1, Focus, Sum };
-    void setData (KickForgeProcessor::Rendered::Ptr r, const kf::KickPatch& p);
+    void setData (CetanuProcessor::Rendered::Ptr r, const kf::KickPatch& p);
     void setMode (Mode m) { mode = m; repaint(); }
     void paint (juce::Graphics&) override;
 
 private:
     void drawTrace (juce::Graphics&, const std::vector<float>&, juce::Rectangle<float>, juce::Colour, float alpha);
-    KickForgeProcessor::Rendered::Ptr data;
+    CetanuProcessor::Rendered::Ptr data;
     std::array<kf::Role, kf::kMaxSlots> roles {};
     Mode mode = Parts;
 };
@@ -82,7 +82,7 @@ private:
 class SlotRow : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    SlotRow (KickForgeProcessor&, int index, std::function<void (int)> openVault, std::function<void (int)> openSampler,
+    SlotRow (CetanuProcessor&, int index, std::function<void (int)> openVault, std::function<void (int)> openSampler,
             std::function<void (int)> openRack);
     void refresh (const kf::SlotParams&);
     void resized() override;
@@ -94,7 +94,7 @@ public:
 
 private:
     void addBar (juce::Slider&, double lo, double hi, double step, const juce::String& suffix, double mid = 0.0);
-    KickForgeProcessor& proc;
+    CetanuProcessor& proc;
     int idx;
     std::function<void (int)> openVault, openSampler, openRack;
     juce::ToggleButton active;
@@ -108,7 +108,7 @@ private:
 class SamplerPanel : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    SamplerPanel (KickForgeProcessor&, std::function<void (int)> openVault);
+    SamplerPanel (CetanuProcessor&, std::function<void (int)> openVault);
     void setSlot (int s) { slot = juce::jlimit (0, kf::kMaxSlots - 1, s); refresh(); }
     int getSlot() const { return slot; }
     void refresh();
@@ -137,13 +137,13 @@ private:
     void addKnob (Knob&, const juce::String& name, double lo, double hi, double step, const juce::String& suffix,
                   std::function<void (kf::SlotParams&, float)> set, double mid = 0.0);
 
-    KickForgeProcessor& proc;
+    CetanuProcessor& proc;
     int slot = 0;
     juce::ComboBox layerBox, sourceBox;
     std::function<void (int)> openVault;
     juce::TextButton vaultBtn { "VAULT" }, muteBtn { "M" }, soloBtn { "S" }, lockBtn { "L" };
     juce::ComboBox role, curve;
-    std::array<Cell, KickForgeProcessor::kSamplerCells> cells;
+    std::array<Cell, CetanuProcessor::kSamplerCells> cells;
     std::array<Knob, 5> knobs;
     juce::Rectangle<int> zone, clearRect;
     int dragMarker = 0;
@@ -154,7 +154,7 @@ private:
 class RackPanel : public juce::Component
 {
 public:
-    explicit RackPanel (KickForgeProcessor&);
+    explicit RackPanel (CetanuProcessor&);
     void setLayer (int slot) { layer = juce::jlimit (0, kf::kMaxSlots - 1, slot); sel = 0; refresh(); }
     int getLayer() const { return layer; }
     void refresh();
@@ -170,7 +170,7 @@ private:
     void showAddMenu();
     void edit (std::function<void (kf::Rack&)> fn, bool undoable = true);
 
-    KickForgeProcessor& proc;
+    CetanuProcessor& proc;
     int layer = 0, sel = 0;
     int shownType = -1;
     bool updating = false;
@@ -184,25 +184,25 @@ private:
 class DragSource : public juce::Component
 {
 public:
-    explicit DragSource (KickForgeProcessor& p) : proc (p) {}
+    explicit DragSource (CetanuProcessor& p) : proc (p) {}
     void paint (juce::Graphics&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseEnter (const juce::MouseEvent&) override { hover = true; repaint(); }
     void mouseExit (const juce::MouseEvent&) override { hover = false; repaint(); }
 
 private:
-    KickForgeProcessor& proc;
+    CetanuProcessor& proc;
     bool hover = false;
 };
 
-// Preset Bank and Sound Vault: real folders in Documents/KickForge with nested sub-folders and favourites
+// Preset Bank and Sound Vault: real folders in Documents/Cetanu with nested sub-folders and favourites
 class ManagerOverlay : public juce::Component,
                        public juce::FileDragAndDropTarget,
                        private juce::ListBoxModel
 {
 public:
     enum Kind { Bank, Vault };
-    ManagerOverlay (KickForgeProcessor&, Kind, int targetSlot, std::function<void()> onClose);
+    ManagerOverlay (CetanuProcessor&, Kind, int targetSlot, std::function<void()> onClose);
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -240,7 +240,7 @@ private:
     void moveMenu();
     void addButton (const juce::String& text, std::function<void()> fn);
 
-    KickForgeProcessor& proc;
+    CetanuProcessor& proc;
     Kind kind;
     int targetSlot; // -1 = no target: offer LOAD TO LAYER...
     std::function<void()> onClose;
@@ -257,13 +257,13 @@ private:
 };
 } // namespace kfui
 
-class KickForgeEditor : public juce::AudioProcessorEditor,
+class CetanuEditor : public juce::AudioProcessorEditor,
                         public juce::DragAndDropContainer,
                         private juce::Timer
 {
 public:
-    explicit KickForgeEditor (KickForgeProcessor&);
-    ~KickForgeEditor() override;
+    explicit CetanuEditor (CetanuProcessor&);
+    ~CetanuEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -294,7 +294,7 @@ private:
     void exportKick();
     void exportStems();
 
-    KickForgeProcessor& proc;
+    CetanuProcessor& proc;
     kfui::LookAndFeel laf;
 
     // header
@@ -348,5 +348,5 @@ private:
     bool playing = false;
     bool refreshing = false;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickForgeEditor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CetanuEditor)
 };

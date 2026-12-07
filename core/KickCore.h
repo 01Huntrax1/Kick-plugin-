@@ -1,4 +1,4 @@
-// KickForge core: JUCE-free kick synthesis, layering, alignment and FX.
+// Cetanu core: JUCE-free kick synthesis, layering, alignment and FX.
 // Everything in here is deterministic for a given patch + sample rate, which
 // keeps it testable from the command line and reusable outside the plugin.
 #pragma once

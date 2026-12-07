@@ -12,7 +12,7 @@
 #include <set>
 #include <vector>
 
-class KickForgeProcessor : public juce::AudioProcessor,
+class CetanuProcessor : public juce::AudioProcessor,
                            private juce::AsyncUpdater,
                            private juce::AudioProcessorValueTreeState::Listener
 {
@@ -26,8 +26,8 @@ public:
         double sampleRate = 44100.0;
     };
 
-    KickForgeProcessor();
-    ~KickForgeProcessor() override;
+    CetanuProcessor();
+    ~CetanuProcessor() override;
 
     // ---- juce::AudioProcessor
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -37,7 +37,7 @@ public:
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
-    const juce::String getName() const override { return "KickForge"; }
+    const juce::String getName() const override { return "Cetanu"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -63,7 +63,7 @@ public:
     bool canUndo() const { return ! undoStack.empty(); }
     bool canRedo() const { return ! redoStack.empty(); }
 
-    // ---- shared file store (Documents/KickForge/{Presets,Samples}); ids are paths relative to the area folder
+    // ---- shared file store (Documents/Cetanu/{Presets,Samples}); ids are paths relative to the area folder
     njo::mgr::Store& getStore() { return store; }
     juce::File getRoot() const;
     juce::File getPresetFolder() const;
@@ -140,7 +140,7 @@ private:
 
     kf::KickPatch patch;
     juce::String currentPresetName { "Init" }, currentPresetId;
-    njo::mgr::Store store { juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("KickForge") };
+    njo::mgr::Store store { juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Cetanu") };
     std::map<juce::String, double> durCache;
     int lastMissing = 0;
     mutable juce::AudioFormatManager formats;
@@ -174,5 +174,5 @@ private:
     };
     std::vector<Binding> bindings;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KickForgeProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CetanuProcessor)
 };

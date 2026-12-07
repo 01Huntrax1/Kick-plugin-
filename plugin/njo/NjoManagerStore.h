@@ -1,4 +1,4 @@
-// Vendored from github.com/01Huntrax1/njohrr (native_ui/NjoManagerStore.*), GPL-3.0. KickForge change: PresetRec::kf carries the kick patch.
+// Vendored from github.com/01Huntrax1/njohrr (native_ui/NjoManagerStore.*), GPL-3.0. Cetanu change: PresetRec::kf carries the kick patch.
 // File side of the Preset Bank / Sound Vault: <root>/{Presets,Samples,Wavetables}, each with any number of nested folders.
 // Ids are paths relative to <root>: presets "Folder/Sub/name.njopreset", vault files "samples/Folder/file.wav" (flat files of older versions
 // are simply the files of the root folder). A "folder path" is "<area>/<relative folder>" with area presets / samples / wavetables.
@@ -31,7 +31,7 @@ namespace njo::mgr
         std::map<int, double> params;
         std::map<juce::String, Ref> refs;     // slot key (wt0..wt5, sm0..sm5); absent = null
         juce::var lfo, frq;
-        juce::String kf;                      // KickForge addition: the serialised kick patch (plain text)
+        juce::String kf;                      // Cetanu addition: the serialised kick patch (plain text)
         juce::var mfx;                        // MIDI FX rack: the slots that are not shown (NjoMfx.h); void = only the first slot
     };
 

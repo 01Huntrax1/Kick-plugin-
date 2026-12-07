@@ -15,7 +15,7 @@ static float peakOf (const juce::AudioBuffer<float>& b)
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
-    KickForgeProcessor p;
+    CetanuProcessor p;
     p.setPlayConfigDetails (0, 2, 44100.0, 512);
     p.prepareToPlay (44100.0, 512);
 
@@ -43,7 +43,7 @@ int main (int argc, char** argv)
         p.savePreset ("Demo preset", "");
 
         std::unique_ptr<juce::AudioProcessorEditor> base (p.createEditor());
-        auto* ed = static_cast<KickForgeEditor*> (base.get());
+        auto* ed = static_cast<CetanuEditor*> (base.get());
         ed->setVisible (true);
         auto shot = [&] (const juce::String& name)
         {
@@ -130,7 +130,7 @@ int main (int argc, char** argv)
     juce::MemoryBlock state;
     p.getStateInformation (state);
     const auto before = kf::serializePatch (p.getPatch());
-    KickForgeProcessor q;
+    CetanuProcessor q;
     q.prepareToPlay (44100.0, 512);
     q.setStateInformation (state.getData(), (int) state.getSize());
     CHECK (kf::serializePatch (q.getPatch()) == before, "state restores patch");
@@ -217,7 +217,7 @@ int main (int argc, char** argv)
         juce::MemoryBlock st2;
         p.getStateInformation (st2);
         p.deleteVaultFile (id); // project must not depend on the vault copy
-        KickForgeProcessor r;
+        CetanuProcessor r;
         r.prepareToPlay (44100.0, 512);
         r.setStateInformation (st2.getData(), (int) st2.getSize());
         CHECK (r.getPatch().slots[6].sample != nullptr && r.getPatch().slots[6].active, "state embeds sampler audio");
@@ -249,7 +249,7 @@ int main (int argc, char** argv)
         CHECK (pid == "KfTest/kf sample preset.njopreset", "save preset into a folder");
         CHECK (p.getCurrentPresetName() == "kf sample preset", "current preset name");
         p.deleteVaultFile (moved);
-        KickForgeProcessor m; m.prepareToPlay (44100.0, 512);
+        CetanuProcessor m; m.prepareToPlay (44100.0, 512);
         CHECK (m.loadPreset (pid), "load preset");
         CHECK (m.missingSamplesInLastLoad() == 1, "missing sample is reported");
         const auto rid = m.renamePreset (pid, "kf sample preset 2");

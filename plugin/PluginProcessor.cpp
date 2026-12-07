@@ -14,7 +14,7 @@ juce::String floatText (float v, int decimals, const juce::String& suffix)
 }
 } // namespace
 
-juce::AudioProcessorValueTreeState::ParameterLayout KickForgeProcessor::createLayout()
+juce::AudioProcessorValueTreeState::ParameterLayout CetanuProcessor::createLayout()
 {
     using F = juce::AudioParameterFloat;
     using B = juce::AudioParameterBool;
@@ -59,9 +59,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout KickForgeProcessor::createLa
     return l;
 }
 
-KickForgeProcessor::KickForgeProcessor()
+CetanuProcessor::CetanuProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "KICKFORGE", createLayout()),
+      apvts (*this, nullptr, "CETANU", createLayout()),
       keyboardState()
 {
     formats.registerBasicFormats();
@@ -101,7 +101,7 @@ KickForgeProcessor::KickForgeProcessor()
     pushPatchToParams();
 }
 
-KickForgeProcessor::~KickForgeProcessor()
+CetanuProcessor::~CetanuProcessor()
 {
     cancelPendingUpdate();
     for (auto& b : bindings) apvts.removeParameterListener (b.id, this);
@@ -109,7 +109,7 @@ KickForgeProcessor::~KickForgeProcessor()
 }
 
 // ---------------------------------------------------------------- params ----
-void KickForgeProcessor::parameterChanged (const juce::String& id, float newValue)
+void CetanuProcessor::parameterChanged (const juce::String& id, float newValue)
 {
     if (applyingToParams) return;
     if (id == "hostSync") { triggerAsyncUpdate(); return; }
@@ -123,7 +123,7 @@ void KickForgeProcessor::parameterChanged (const juce::String& id, float newValu
         }
 }
 
-void KickForgeProcessor::pushPatchToParams()
+void CetanuProcessor::pushPatchToParams()
 {
     const juce::ScopedValueSetter<bool> guard (applyingToParams, true);
     for (auto& b : bindings)
@@ -132,7 +132,7 @@ void KickForgeProcessor::pushPatchToParams()
                 rp->setValueNotifyingHost (rp->convertTo0to1 (b.get (patch)));
 }
 
-void KickForgeProcessor::handleAsyncUpdate()
+void CetanuProcessor::handleAsyncUpdate()
 {
     bool changed = false;
     for (size_t i = 0; i < bindings.size(); ++i)
@@ -158,14 +158,14 @@ void KickForgeProcessor::handleAsyncUpdate()
 }
 
 // ------------------------------------------------------------- patch edits --
-void KickForgeProcessor::checkpoint()
+void CetanuProcessor::checkpoint()
 {
     undoStack.push_back (kf::serializePatch (patch));
     if (undoStack.size() > 100) undoStack.erase (undoStack.begin());
     redoStack.clear();
 }
 
-void KickForgeProcessor::edit (const std::function<void (kf::KickPatch&)>& fn, bool undoable)
+void CetanuProcessor::edit (const std::function<void (kf::KickPatch&)>& fn, bool undoable)
 {
     if (undoable) checkpoint();
     fn (patch);
@@ -174,23 +174,23 @@ void KickForgeProcessor::edit (const std::function<void (kf::KickPatch&)>& fn, b
     notifyChanged();
 }
 
-void KickForgeProcessor::randomizeAll()
+void CetanuProcessor::randomizeAll()
 {
     const float chaos = apvts.getRawParameterValue ("chaos")->load();
     edit ([&] (kf::KickPatch& p) { kf::randomize (p, seedCounter++ * 2654435761u + 12345u, chaos); });
 }
 
-void KickForgeProcessor::randomizeSlot (int slot)
+void CetanuProcessor::randomizeSlot (int slot)
 {
     edit ([&] (kf::KickPatch& p) { kf::randomizeSlot (p, slot, seedCounter++ * 2246822519u + 7u); });
 }
 
-void KickForgeProcessor::randomizeFxOnly()
+void CetanuProcessor::randomizeFxOnly()
 {
     edit ([&] (kf::KickPatch& p) { kf::randomizeFx (p, seedCounter++ * 3266489917u + 3u, 0.7f); });
 }
 
-void KickForgeProcessor::setStyle (int styleIndex, bool loadStartingPreset)
+void CetanuProcessor::setStyle (int styleIndex, bool loadStartingPreset)
 {
     edit ([&] (kf::KickPatch& p)
     {
@@ -210,7 +210,7 @@ void KickForgeProcessor::setStyle (int styleIndex, bool loadStartingPreset)
     });
 }
 
-void KickForgeProcessor::undo()
+void CetanuProcessor::undo()
 {
     if (undoStack.empty()) return;
     redoStack.push_back (kf::serializePatch (patch));
@@ -220,7 +220,7 @@ void KickForgeProcessor::undo()
     pushPatchToParams(); rerender(); notifyChanged();
 }
 
-void KickForgeProcessor::redo()
+void CetanuProcessor::redo()
 {
     if (redoStack.empty()) return;
     undoStack.push_back (kf::serializePatch (patch));
@@ -230,25 +230,25 @@ void KickForgeProcessor::redo()
     pushPatchToParams(); rerender(); notifyChanged();
 }
 
-void KickForgeProcessor::notifyChanged()
+void CetanuProcessor::notifyChanged()
 {
     if (onPatchChanged) onPatchChanged();
 }
 
 // ---------------------------------------------------------------- folders ---
-juce::File KickForgeProcessor::getRoot() const
+juce::File CetanuProcessor::getRoot() const
 {
-    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("KickForge");
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Cetanu");
 }
 
-juce::File KickForgeProcessor::getPresetFolder() const
+juce::File CetanuProcessor::getPresetFolder() const
 {
     auto d = getRoot().getChildFile ("Presets");
     d.createDirectory();
     return d;
 }
 
-juce::File KickForgeProcessor::getSamplesFolder() const
+juce::File CetanuProcessor::getSamplesFolder() const
 {
     auto d = getRoot().getChildFile ("Samples");
     d.createDirectory();
@@ -256,7 +256,7 @@ juce::File KickForgeProcessor::getSamplesFolder() const
 }
 
 // ------------------------------------------------------------ preset bank ---
-std::vector<njo::mgr::PresetRec> KickForgeProcessor::listPresets() const
+std::vector<njo::mgr::PresetRec> CetanuProcessor::listPresets() const
 {
     getPresetFolder();
     std::vector<njo::mgr::PresetRec> out;
@@ -264,7 +264,7 @@ std::vector<njo::mgr::PresetRec> KickForgeProcessor::listPresets() const
     return out;
 }
 
-juce::String KickForgeProcessor::savePreset (const juce::String& name, const juce::String& folder, const juce::String& prevId)
+juce::String CetanuProcessor::savePreset (const juce::String& name, const juce::String& folder, const juce::String& prevId)
 {
     njo::mgr::PresetRec r;
     r.name = name.trim();
@@ -278,7 +278,7 @@ juce::String KickForgeProcessor::savePreset (const juce::String& name, const juc
     return id;
 }
 
-bool KickForgeProcessor::loadPreset (const juce::String& id)
+bool CetanuProcessor::loadPreset (const juce::String& id)
 {
     const auto f = getPresetFolder().getChildFile (id);
     if (! f.existsAsFile()) return false;
@@ -293,14 +293,14 @@ bool KickForgeProcessor::loadPreset (const juce::String& id)
     return true;
 }
 
-bool KickForgeProcessor::deletePreset (const juce::String& id)
+bool CetanuProcessor::deletePreset (const juce::String& id)
 {
     const bool ok = store.presetDelete (id);
     if (ok && currentPresetId == id) { currentPresetId = {}; currentPresetName = "Init"; }
     return ok;
 }
 
-juce::String KickForgeProcessor::renamePreset (const juce::String& id, const juce::String& newName)
+juce::String CetanuProcessor::renamePreset (const juce::String& id, const juce::String& newName)
 {
     const auto f = getPresetFolder().getChildFile (id);
     njo::mgr::PresetRec rec;
@@ -315,7 +315,7 @@ juce::String KickForgeProcessor::renamePreset (const juce::String& id, const juc
     return nid;
 }
 
-bool KickForgeProcessor::movePreset (const juce::String& id, const juce::String& destFolder)
+bool CetanuProcessor::movePreset (const juce::String& id, const juce::String& destFolder)
 {
     const auto f = getPresetFolder().getChildFile (id);
     njo::mgr::PresetRec rec;
@@ -326,7 +326,7 @@ bool KickForgeProcessor::movePreset (const juce::String& id, const juce::String&
     return nid.isNotEmpty();
 }
 
-void KickForgeProcessor::stepPreset (int direction)
+void CetanuProcessor::stepPreset (int direction)
 {
     const auto list = listPresets();
     if (list.empty()) return;
@@ -337,7 +337,7 @@ void KickForgeProcessor::stepPreset (int direction)
     loadPreset (list[(size_t) i].id);
 }
 
-bool KickForgeProcessor::toggleFavourite (const juce::String& key)
+bool CetanuProcessor::toggleFavourite (const juce::String& key)
 {
     auto f = store.favLoad();
     const bool now = f.insert (key).second;
@@ -347,12 +347,12 @@ bool KickForgeProcessor::toggleFavourite (const juce::String& key)
 }
 
 // ------------------------------------------------------------ sound vault ---
-juce::File KickForgeProcessor::fileForVaultId (const juce::String& id) const
+juce::File CetanuProcessor::fileForVaultId (const juce::String& id) const
 {
     return getSamplesFolder().getChildFile (id.startsWith ("samples/") ? id.fromFirstOccurrenceOf ("samples/", false, false) : id);
 }
 
-std::vector<njo::mgr::LibRec> KickForgeProcessor::listVault()
+std::vector<njo::mgr::LibRec> CetanuProcessor::listVault()
 {
     getSamplesFolder();
     if (durCache.empty()) durCache = store.durLoad();
@@ -362,7 +362,7 @@ std::vector<njo::mgr::LibRec> KickForgeProcessor::listVault()
     return out;
 }
 
-juce::String KickForgeProcessor::importToVault (const juce::File& source, const juce::String& folder)
+juce::String CetanuProcessor::importToVault (const juce::File& source, const juce::String& folder)
 {
     if (! source.existsAsFile()) return {};
     getSamplesFolder();
@@ -374,7 +374,7 @@ juce::String KickForgeProcessor::importToVault (const juce::File& source, const 
     return store.libAdd (1, folder, source, existing, dup);
 }
 
-bool KickForgeProcessor::deleteVaultFile (const juce::String& id)
+bool CetanuProcessor::deleteVaultFile (const juce::String& id)
 {
     sampleCache.erase (id.toStdString());
     njo::mgr::LibRec r;
@@ -395,7 +395,7 @@ void retarget (std::array<kf::SlotParams, kf::kMaxSlots>& slots, std::array<std:
 }
 } // namespace
 
-juce::String KickForgeProcessor::renameVaultFile (const juce::String& id, const juce::String& newLabel)
+juce::String CetanuProcessor::renameVaultFile (const juce::String& id, const juce::String& newLabel)
 {
     njo::mgr::LibRec r;
     r.id = id; r.kind = 1;
@@ -407,7 +407,7 @@ juce::String KickForgeProcessor::renameVaultFile (const juce::String& id, const 
     return nid;
 }
 
-juce::String KickForgeProcessor::moveVaultFile (const juce::String& id, const juce::String& destFolderPath)
+juce::String CetanuProcessor::moveVaultFile (const juce::String& id, const juce::String& destFolderPath)
 {
     njo::mgr::LibRec r;
     r.id = id; r.kind = 1;
@@ -419,7 +419,7 @@ juce::String KickForgeProcessor::moveVaultFile (const juce::String& id, const ju
     return nid;
 }
 
-std::shared_ptr<const kf::SampleData> KickForgeProcessor::loadSampleData (const juce::File& file) const
+std::shared_ptr<const kf::SampleData> CetanuProcessor::loadSampleData (const juce::File& file) const
 {
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
     if (reader == nullptr || reader->lengthInSamples <= 0) return nullptr;
@@ -437,7 +437,7 @@ std::shared_ptr<const kf::SampleData> KickForgeProcessor::loadSampleData (const 
     return d;
 }
 
-std::shared_ptr<const kf::SampleData> KickForgeProcessor::getVaultSample (const juce::String& id)
+std::shared_ptr<const kf::SampleData> CetanuProcessor::getVaultSample (const juce::String& id)
 {
     const auto key = id.toStdString();
     auto it = sampleCache.find (key);
@@ -447,7 +447,7 @@ std::shared_ptr<const kf::SampleData> KickForgeProcessor::getVaultSample (const 
     return d;
 }
 
-int KickForgeProcessor::resolveSamples (kf::KickPatch& p)
+int CetanuProcessor::resolveSamples (kf::KickPatch& p)
 {
     int missing = 0;
     for (auto& s : p.slots)
@@ -460,7 +460,7 @@ int KickForgeProcessor::resolveSamples (kf::KickPatch& p)
 }
 
 // ---------------------------------------------------------- sampler layers ---
-void KickForgeProcessor::rememberInSamplerCells (int, const juce::String& name)
+void CetanuProcessor::rememberInSamplerCells (int, const juce::String& name)
 {
     auto& cells = samplerCells[0]; // one shared memory bank for all layers
     for (auto& c : cells) if (c == name) return;
@@ -468,14 +468,14 @@ void KickForgeProcessor::rememberInSamplerCells (int, const juce::String& name)
     cells[0] = name; // all full: replace the first
 }
 
-void KickForgeProcessor::setSamplerCell (int sampler, int cell, const juce::String& vaultName)
+void CetanuProcessor::setSamplerCell (int sampler, int cell, const juce::String& vaultName)
 {
     if (sampler < 0 || sampler > 1 || cell < 0 || cell >= kSamplerCells) return;
     samplerCells[(size_t) sampler][(size_t) cell] = vaultName;
     notifyChanged();
 }
 
-bool KickForgeProcessor::loadVaultFileIntoSlot (int slot, const juce::String& vaultName)
+bool CetanuProcessor::loadVaultFileIntoSlot (int slot, const juce::String& vaultName)
 {
     if (slot < 0 || slot >= kf::kMaxSlots) return false;
     auto data = getVaultSample (vaultName);
@@ -495,7 +495,7 @@ bool KickForgeProcessor::loadVaultFileIntoSlot (int slot, const juce::String& va
     return true;
 }
 
-bool KickForgeProcessor::loadFileIntoSlot (int slot, const juce::File& file)
+bool CetanuProcessor::loadFileIntoSlot (int slot, const juce::File& file)
 {
     const auto name = importToVault (file);
     return name.isNotEmpty() && loadVaultFileIntoSlot (slot, name);
@@ -503,7 +503,7 @@ bool KickForgeProcessor::loadFileIntoSlot (int slot, const juce::File& file)
 
 static bool synthUntouched (const kf::SlotParams& s) { return juce::exactlyEqual (s.f0, kf::SlotParams().f0) && s.seed == 1; }
 
-void KickForgeProcessor::clearSlot (int slot) // unload the sample, back to the synth source
+void CetanuProcessor::clearSlot (int slot) // unload the sample, back to the synth source
 {
     if (slot < 0 || slot >= kf::kMaxSlots) return;
     edit ([slot] (kf::KickPatch& p)
@@ -514,7 +514,7 @@ void KickForgeProcessor::clearSlot (int slot) // unload the sample, back to the 
     });
 }
 
-bool KickForgeProcessor::setSlotSource (int slot, bool sample)
+bool CetanuProcessor::setSlotSource (int slot, bool sample)
 {
     if (slot < 0 || slot >= kf::kMaxSlots) return false;
     if (sample && patch.slots[(size_t) slot].sample == nullptr) return false;
@@ -528,7 +528,7 @@ bool KickForgeProcessor::setSlotSource (int slot, bool sample)
     return true;
 }
 
-int KickForgeProcessor::nextSampleSlot() const
+int CetanuProcessor::nextSampleSlot() const
 {
     for (int i = 0; i < kf::kMaxSlots; ++i)
         if (! patch.slots[(size_t) i].active && ! patch.slots[(size_t) i].lock) return i;
@@ -536,7 +536,7 @@ int KickForgeProcessor::nextSampleSlot() const
 }
 
 // -------------------------------------------------------------- rendering ---
-void KickForgeProcessor::rerender()
+void CetanuProcessor::rerender()
 {
     Rendered::Ptr r (new Rendered());
     r->sampleRate = sampleRate;
@@ -556,7 +556,7 @@ void KickForgeProcessor::rerender()
                    retired.end());
 }
 
-bool KickForgeProcessor::writeKickWav (const juce::File& file, bool stereo) const
+bool CetanuProcessor::writeKickWav (const juce::File& file, bool stereo) const
 {
     if (latest == nullptr) return false;
     juce::WavAudioFormat wav;
@@ -575,7 +575,7 @@ bool KickForgeProcessor::writeKickWav (const juce::File& file, bool stereo) cons
     return writer->writeFromAudioSampleBuffer (buf, 0, n);
 }
 
-bool KickForgeProcessor::writeStemWavs (const juce::File& folder) const
+bool CetanuProcessor::writeStemWavs (const juce::File& folder) const
 {
     if (latest == nullptr) return false;
     folder.createDirectory();
@@ -586,7 +586,7 @@ bool KickForgeProcessor::writeStemWavs (const juce::File& folder) const
         const auto& s = latest->stems[i];
         if (s.empty()) continue;
         juce::WavAudioFormat wav;
-        const auto file = folder.getChildFile ("KickForge_part" + juce::String ((int) i + 1) + "_"
+        const auto file = folder.getChildFile ("Cetanu_part" + juce::String ((int) i + 1) + "_"
                                                + kf::roleName (patch.slots[i].role) + ".wav");
         file.deleteFile();
         std::unique_ptr<juce::OutputStream> os (file.createOutputStream());
@@ -602,23 +602,23 @@ bool KickForgeProcessor::writeStemWavs (const juce::File& folder) const
     return ok && written > 0;
 }
 
-juce::File KickForgeProcessor::makeTempDragFile() const
+juce::File CetanuProcessor::makeTempDragFile() const
 {
-    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("KickForge");
+    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Cetanu");
     dir.createDirectory();
-    const auto name = juce::String ("KickForge_") + juce::String (kf::styleName (patch.styleIndex)).replaceCharacter (' ', '_')
+    const auto name = juce::String ("Cetanu_") + juce::String (kf::styleName (patch.styleIndex)).replaceCharacter (' ', '_')
                       + "_" + juce::String::toHexString ((int) patch.rollSeed) + ".wav";
     return dir.getChildFile (name);
 }
 
 // ------------------------------------------------------------------ audio ---
-bool KickForgeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+bool CetanuProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto& out = layouts.getMainOutputChannelSet();
     return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
 }
 
-void KickForgeProcessor::prepareToPlay (double sr, int)
+void CetanuProcessor::prepareToPlay (double sr, int)
 {
     const bool changed = std::fabs (sr - sampleRate) > 0.5 || latest == nullptr;
     sampleRate = sr;
@@ -631,7 +631,7 @@ void KickForgeProcessor::prepareToPlay (double sr, int)
     current = nullptr;
 }
 
-void KickForgeProcessor::startVoice (int note, float velocity)
+void CetanuProcessor::startVoice (int note, float velocity)
 {
     if (current == nullptr || current->kick.empty()) return;
 
@@ -656,7 +656,7 @@ void KickForgeProcessor::startVoice (int note, float velocity)
     slot->age = ++voiceCounter;
 }
 
-void KickForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+void CetanuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
@@ -729,7 +729,7 @@ void KickForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 }
 
 // ------------------------------------------------------------------ state ---
-void KickForgeProcessor::getStateInformation (juce::MemoryBlock& dest)
+void CetanuProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto state = apvts.copyState();
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
@@ -759,7 +759,7 @@ void KickForgeProcessor::getStateInformation (juce::MemoryBlock& dest)
     copyXmlToBinary (*xml, dest);
 }
 
-void KickForgeProcessor::setStateInformation (const void* data, int size)
+void CetanuProcessor::setStateInformation (const void* data, int size)
 {
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, size));
     if (xml == nullptr) return;
@@ -799,12 +799,12 @@ void KickForgeProcessor::setStateInformation (const void* data, int size)
     notifyChanged();
 }
 
-juce::AudioProcessorEditor* KickForgeProcessor::createEditor()
+juce::AudioProcessorEditor* CetanuProcessor::createEditor()
 {
-    return new KickForgeEditor (*this);
+    return new CetanuEditor (*this);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new KickForgeProcessor();
+    return new CetanuProcessor();
 }

@@ -1,18 +1,18 @@
 cmake_minimum_required(VERSION 3.22)
-project(KickForge VERSION 0.1.0 LANGUAGES C CXX)
+project(Cetanu VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-option(KICKFORGE_BUILD_PLUGIN "Build the JUCE plugin (needs network once, to fetch JUCE)" ON)
-option(KICKFORGE_BUILD_TESTS  "Build core tests and the kickgen CLI" ON)
+option(CETANU_BUILD_PLUGIN "Build the JUCE plugin (needs network once, to fetch JUCE)" ON)
+option(CETANU_BUILD_TESTS  "Build core tests and the kickgen CLI" ON)
 
 # ---- core: no JUCE dependency, tested from the command line -------------------
 add_library(kickcore STATIC core/KickCore.cpp core/KickRack.cpp)
 target_include_directories(kickcore PUBLIC core)
 
-if(KICKFORGE_BUILD_TESTS)
+if(CETANU_BUILD_TESTS)
     enable_testing()
     add_executable(kick_tests tests/test_core.cpp)
     target_link_libraries(kick_tests PRIVATE kickcore)
@@ -23,7 +23,7 @@ if(KICKFORGE_BUILD_TESTS)
 endif()
 
 # ---- plugin ------------------------------------------------------------------
-if(KICKFORGE_BUILD_PLUGIN)
+if(CETANU_BUILD_PLUGIN)
     include(FetchContent)
     FetchContent_Declare(JUCE
         GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
@@ -36,12 +36,12 @@ if(KICKFORGE_BUILD_PLUGIN)
         list(APPEND KF_FORMATS AU)
     endif()
 
-    juce_add_plugin(KickForge
-        COMPANY_NAME "KickForge"
-        PLUGIN_MANUFACTURER_CODE Kfrg
-        PLUGIN_CODE Kfg1
+    juce_add_plugin(Cetanu
+        COMPANY_NAME "Cetanu"
+        PLUGIN_MANUFACTURER_CODE Ctnu
+        PLUGIN_CODE Ctn1
         FORMATS ${KF_FORMATS}
-        PRODUCT_NAME "KickForge"
+        PRODUCT_NAME "Cetanu"
         IS_SYNTH TRUE
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT FALSE
@@ -49,34 +49,34 @@ if(KICKFORGE_BUILD_PLUGIN)
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice)
 
-    target_sources(KickForge PRIVATE
+    target_sources(Cetanu PRIVATE
         plugin/PluginProcessor.cpp
         plugin/PluginEditor.cpp
         plugin/njo/NjoTheme.cpp
         plugin/njo/NjoManagerStore.cpp)
 
-    target_compile_definitions(KickForge PUBLIC
+    target_compile_definitions(Cetanu PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_DISPLAY_SPLASH_SCREEN=0)
 
-    if(KICKFORGE_BUILD_TESTS)
-        juce_add_console_app(KickForgeProcessorTest PRODUCT_NAME "KickForgeProcessorTest")
-        target_sources(KickForgeProcessorTest PRIVATE
+    if(CETANU_BUILD_TESTS)
+        juce_add_console_app(CetanuProcessorTest PRODUCT_NAME "CetanuProcessorTest")
+        target_sources(CetanuProcessorTest PRIVATE
             tests/test_plugin.cpp plugin/PluginProcessor.cpp plugin/PluginEditor.cpp
             plugin/njo/NjoTheme.cpp plugin/njo/NjoManagerStore.cpp)
-        target_include_directories(KickForgeProcessorTest PRIVATE plugin plugin/njo)
-        target_compile_definitions(KickForgeProcessorTest PRIVATE
+        target_include_directories(CetanuProcessorTest PRIVATE plugin plugin/njo)
+        target_compile_definitions(CetanuProcessorTest PRIVATE
             JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1
             JUCE_MODULE_AVAILABLE_juce_audio_utils=1)
-        target_link_libraries(KickForgeProcessorTest PRIVATE kickcore juce::juce_audio_utils
+        target_link_libraries(CetanuProcessorTest PRIVATE kickcore juce::juce_audio_utils
             juce::juce_audio_processors juce::juce_recommended_config_flags)
-        add_test(NAME plugin_processor COMMAND KickForgeProcessorTest)
+        add_test(NAME plugin_processor COMMAND CetanuProcessorTest)
     endif()
 
-    target_include_directories(KickForge PRIVATE plugin plugin/njo)
-    target_link_libraries(KickForge
+    target_include_directories(Cetanu PRIVATE plugin plugin/njo)
+    target_link_libraries(Cetanu
         PRIVATE kickcore
                 juce::juce_audio_utils
                 juce::juce_audio_formats

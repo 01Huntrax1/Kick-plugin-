@@ -131,7 +131,7 @@ void LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int 
 }
 
 // ------------------------------------------------------------- waveform ----
-void WaveformView::setData (KickForgeProcessor::Rendered::Ptr r, const kf::KickPatch& p)
+void WaveformView::setData (CetanuProcessor::Rendered::Ptr r, const kf::KickPatch& p)
 {
     data = r;
     for (int i = 0; i < kf::kMaxSlots; ++i) roles[(size_t) i] = p.slots[(size_t) i].role;
@@ -186,7 +186,7 @@ void Meter::paint (juce::Graphics& g)
 }
 
 // ------------------------------------------------------------- slot rows ----
-SlotRow::SlotRow (KickForgeProcessor& p, int index, std::function<void (int)> ov, std::function<void (int)> os,
+SlotRow::SlotRow (CetanuProcessor& p, int index, std::function<void (int)> ov, std::function<void (int)> os,
                  std::function<void (int)> orack)
     : proc (p), idx (index), openVault (std::move (ov)), openSampler (std::move (os)), openRack (std::move (orack))
 {
@@ -366,7 +366,7 @@ void DragSource::mouseDrag (const juce::MouseEvent& e)
 }
 
 // ------------------------------------------------------------- layer rack --
-RackPanel::RackPanel (KickForgeProcessor& p) : proc (p)
+RackPanel::RackPanel (CetanuProcessor& p) : proc (p)
 {
     for (auto* b : { &addBtn, &diceBtn, &clearBtn }) addAndMakeVisible (*b);
     addBtn.onClick = [this] { showAddMenu(); };
@@ -592,7 +592,7 @@ void RackPanel::mouseDown (const juce::MouseEvent& e)
 }
 
 // ---------------------------------------------------------------- sampler ---
-SamplerPanel::SamplerPanel (KickForgeProcessor& p, std::function<void (int)> ov)
+SamplerPanel::SamplerPanel (CetanuProcessor& p, std::function<void (int)> ov)
     : proc (p), openVault (std::move (ov))
 {
     for (int i = 0; i < kf::kMaxSlots; ++i) layerBox.addItem ("Layer " + juce::String (i + 1), i + 1);
@@ -633,7 +633,7 @@ SamplerPanel::SamplerPanel (KickForgeProcessor& p, std::function<void (int)> ov)
     vaultBtn.onClick = [this] { if (openVault) openVault (slot); };
     addAndMakeVisible (vaultBtn);
 
-    for (int i = 0; i < KickForgeProcessor::kSamplerCells; ++i)
+    for (int i = 0; i < CetanuProcessor::kSamplerCells; ++i)
     {
         auto& c = cells[(size_t) i];
         c.setButtonText (juce::String (i + 1));
@@ -692,7 +692,7 @@ void SamplerPanel::refresh()
     muteBtn.setToggleState (s.mute, juce::dontSendNotification);
     soloBtn.setToggleState (s.solo, juce::dontSendNotification);
     lockBtn.setToggleState (s.lock, juce::dontSendNotification);
-    for (int i = 0; i < KickForgeProcessor::kSamplerCells; ++i)
+    for (int i = 0; i < CetanuProcessor::kSamplerCells; ++i)
     {
         const auto name = proc.getSamplerCell (0, i);
         auto& c = cells[(size_t) i];
@@ -774,7 +774,7 @@ void SamplerPanel::resized()
     r.removeFromTop (10);
 
     auto cellRow = r.removeFromTop (26);
-    const int cw = (cellRow.getWidth() - 7 * 4) / KickForgeProcessor::kSamplerCells;
+    const int cw = (cellRow.getWidth() - 7 * 4) / CetanuProcessor::kSamplerCells;
     for (auto& c : cells) { c.setBounds (cellRow.removeFromLeft (cw)); cellRow.removeFromLeft (4); }
     r.removeFromTop (14);
 
@@ -847,7 +847,7 @@ void SamplerPanel::filesDropped (const juce::StringArray& files, int, int)
 }
 
 // ------------------------------------------------------- bank / vault ------
-ManagerOverlay::ManagerOverlay (KickForgeProcessor& p, Kind k, int target, std::function<void()> close)
+ManagerOverlay::ManagerOverlay (CetanuProcessor& p, Kind k, int target, std::function<void()> close)
     : proc (p), kind (k), targetSlot (target), onClose (std::move (close))
 {
     setWantsKeyboardFocus (true);
@@ -1256,7 +1256,7 @@ bool ManagerOverlay::keyPressed (const juce::KeyPress& k)
 // ----------------------------------------------------------------- editor ---
 namespace theme = kfui::theme;
 
-KickForgeEditor::KickForgeEditor (KickForgeProcessor& p)
+CetanuEditor::CetanuEditor (CetanuProcessor& p)
     : AudioProcessorEditor (&p), proc (p), dragSource (p),
       keyboard (p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard)
 {
@@ -1280,7 +1280,7 @@ KickForgeEditor::KickForgeEditor (KickForgeProcessor& p)
     vaultBtn.onClick = [this] { openOverlay (kfui::ManagerOverlay::Vault, -1); };
     presetName.setTooltip ("Open the Preset Bank");
     bankBtn.setTooltip ("Preset Bank: save, rename, delete and organise presets");
-    vaultBtn.setTooltip ("Sound Vault: your samples (Documents/KickForge/Samples)");
+    vaultBtn.setTooltip ("Sound Vault: your samples (Documents/Cetanu/Samples)");
     for (auto* b : { &prevBtn, &nextBtn, &presetName, &saveBtn, &bankBtn, &vaultBtn }) addAndMakeVisible (*b);
     addAndMakeVisible (meter);
 
@@ -1397,7 +1397,7 @@ KickForgeEditor::KickForgeEditor (KickForgeProcessor& p)
 
     proc.onPatchChanged = [this]
     {
-        juce::Component::SafePointer<KickForgeEditor> safe (this);
+        juce::Component::SafePointer<CetanuEditor> safe (this);
         if (juce::MessageManager::getInstance()->isThisTheMessageThread()) refreshFromPatch();
         else juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->refreshFromPatch(); });
     };
@@ -1407,14 +1407,14 @@ KickForgeEditor::KickForgeEditor (KickForgeProcessor& p)
     startTimerHz (30);
 }
 
-KickForgeEditor::~KickForgeEditor()
+CetanuEditor::~CetanuEditor()
 {
     proc.onPatchChanged = nullptr;
     stopTimer();
     setLookAndFeel (nullptr);
 }
 
-void KickForgeEditor::addKnob (Knob& k, const juce::String& name, const juce::String& id, juce::Component& parent)
+void CetanuEditor::addKnob (Knob& k, const juce::String& name, const juce::String& id, juce::Component& parent)
 {
     k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
     k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 62, 14);
@@ -1428,7 +1428,7 @@ void KickForgeEditor::addKnob (Knob& k, const juce::String& name, const juce::St
     k.att = std::make_unique<kfui::SliderAtt> (proc.apvts, id, k.slider);
 }
 
-void KickForgeEditor::addToggle (juce::ToggleButton& b, std::unique_ptr<kfui::ButtonAtt>& att,
+void CetanuEditor::addToggle (juce::ToggleButton& b, std::unique_ptr<kfui::ButtonAtt>& att,
                                  const juce::String& text, const juce::String& id, juce::Component& parent)
 {
     b.setButtonText (text);
@@ -1436,7 +1436,7 @@ void KickForgeEditor::addToggle (juce::ToggleButton& b, std::unique_ptr<kfui::Bu
     att = std::make_unique<kfui::ButtonAtt> (proc.apvts, id, b);
 }
 
-void KickForgeEditor::showPage (int p)
+void CetanuEditor::showPage (int p)
 {
     page = p;
     soundPage.setVisible (p == 0);
@@ -1446,7 +1446,7 @@ void KickForgeEditor::showPage (int p)
     repaint();
 }
 
-void KickForgeEditor::showRack (int item)
+void CetanuEditor::showRack (int item)
 {
     if (item > 0) rackPanel->setLayer (item - 1);
     masterFx.setVisible (item == 0);
@@ -1454,12 +1454,12 @@ void KickForgeEditor::showRack (int item)
     repaint();
 }
 
-void KickForgeEditor::openOverlay (kfui::ManagerOverlay::Kind kind, int targetSlot)
+void CetanuEditor::openOverlay (kfui::ManagerOverlay::Kind kind, int targetSlot)
 {
     closeOverlay();
     overlay = std::make_unique<kfui::ManagerOverlay> (proc, kind, targetSlot, [this]
     {
-        juce::Component::SafePointer<KickForgeEditor> safe (this);
+        juce::Component::SafePointer<CetanuEditor> safe (this);
         juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeOverlay(); });
     });
     addAndMakeVisible (*overlay);
@@ -1467,7 +1467,7 @@ void KickForgeEditor::openOverlay (kfui::ManagerOverlay::Kind kind, int targetSl
     overlay->toFront (true);
 }
 
-void KickForgeEditor::closeOverlay()
+void CetanuEditor::closeOverlay()
 {
     if (overlay == nullptr) return;
     removeChildComponent (overlay.get());
@@ -1475,7 +1475,7 @@ void KickForgeEditor::closeOverlay()
     refreshFromPatch();
 }
 
-void KickForgeEditor::savePreset()
+void CetanuEditor::savePreset()
 {
     if (proc.getCurrentPresetId().isNotEmpty())
     {
@@ -1486,7 +1486,7 @@ void KickForgeEditor::savePreset()
     else openOverlay (kfui::ManagerOverlay::Bank, -1); // no name yet: the Bank asks for one
 }
 
-void KickForgeEditor::refreshFromPatch()
+void CetanuEditor::refreshFromPatch()
 {
     const juce::ScopedValueSetter<bool> guard (refreshing, true);
     const auto& p = proc.getPatch();
@@ -1522,14 +1522,14 @@ void KickForgeEditor::refreshFromPatch()
     redoBtn.setEnabled (proc.canRedo());
 }
 
-void KickForgeEditor::timerCallback()
+void CetanuEditor::timerCallback()
 {
     meter.setLevel (proc.outPeak.exchange (0.0f));
     undoBtn.setEnabled (proc.canUndo());
     redoBtn.setEnabled (proc.canRedo());
 }
 
-void KickForgeEditor::exportKick()
+void CetanuEditor::exportKick()
 {
     chooser = std::make_unique<juce::FileChooser> ("Export kick",
         juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile (proc.makeTempDragFile().getFileName()), "*.wav");
@@ -1542,7 +1542,7 @@ void KickForgeEditor::exportKick()
                           });
 }
 
-void KickForgeEditor::exportStems()
+void CetanuEditor::exportStems()
 {
     chooser = std::make_unique<juce::FileChooser> ("Export parts to folder",
         juce::File::getSpecialLocation (juce::File::userDesktopDirectory));
@@ -1554,7 +1554,7 @@ void KickForgeEditor::exportStems()
                           });
 }
 
-void KickForgeEditor::paint (juce::Graphics& g)
+void CetanuEditor::paint (juce::Graphics& g)
 {
     using namespace theme;
     njo::theme::paintBackground (g, getLocalBounds());
@@ -1564,7 +1564,7 @@ void KickForgeEditor::paint (juce::Graphics& g)
     njo::theme::paintCard (g, head, 6.0f);
     g.setColour (red);
     g.setFont (logo (24.0f).withExtraKerningFactor (0.12f));
-    g.drawText ("KICKFORGE", 22, 12, 190, 38, juce::Justification::centredLeft);
+    g.drawText ("CETANU", 22, 12, 190, 38, juce::Justification::centredLeft);
     g.setColour (dim);
     g.setFont (mono (9.0f, true));
     g.drawText ("KICK BUILDER", 24, 40, 120, 12, juce::Justification::centredLeft);
@@ -1594,7 +1594,7 @@ void KickForgeEditor::paint (juce::Graphics& g)
     }
 }
 
-void KickForgeEditor::resized()
+void CetanuEditor::resized()
 {
     auto area = getLocalBounds().reduced (10);
     auto header = area.removeFromTop (46).reduced (12, 6);
