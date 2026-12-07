@@ -1,4 +1,5 @@
 #pragma once
+#include <thread>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -65,6 +66,7 @@ public:
 
     // ---- shared file store (Documents/Cetanu/{Presets,Samples}); ids are paths relative to the area folder
     njo::mgr::Store& getStore() { return store; }
+    void waitForFactoryInstall() { if (factoryThread.joinable()) factoryThread.join(); }   // the factory files are written in the background
     juce::File getRoot() const;
     juce::File getPresetFolder() const;
     juce::File getSamplesFolder() const;
@@ -140,6 +142,7 @@ private:
 
     kf::KickPatch patch;
     juce::String currentPresetName { "Init" }, currentPresetId;
+    std::thread factoryThread;
     njo::mgr::Store store { juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Cetanu") };
     std::map<juce::String, double> durCache;
     int lastMissing = 0;

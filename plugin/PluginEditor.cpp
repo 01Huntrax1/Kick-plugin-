@@ -868,6 +868,9 @@ ManagerOverlay::ManagerOverlay (CetanuProcessor& p, Kind k, int target, std::fun
 
     closeBtn.onClick = [this] { if (onClose) onClose(); };
     addAndMakeVisible (closeBtn);
+    upBtn.setTooltip ("Up one folder");
+    upBtn.onClick = [this] { enterFolder (njo::mgr::parentRel (curFolder)); };
+    addAndMakeVisible (upBtn);
 
     if (kind == Bank)
     {
@@ -875,6 +878,7 @@ ManagerOverlay::ManagerOverlay (CetanuProcessor& p, Kind k, int target, std::fun
         addButton ("SAVE AS NEW", [this]
         {
             const auto folder = currentFolderPath().fromFirstOccurrenceOf ("presets", false, false).trimCharactersAtStart ("/");
+            if (refuseFactory (folder)) return;
             prompt ("Save preset as new", proc.getCurrentPresetName() == "Init" ? juce::String ("My kick") : proc.getCurrentPresetName(),
                     [this, folder] (juce::String n)
                     {
@@ -887,6 +891,7 @@ ManagerOverlay::ManagerOverlay (CetanuProcessor& p, Kind k, int target, std::fun
         {
             auto* r = selected();
             if (r == nullptr || r->isFolder) { setStatus ("SELECT A PRESET FIRST"); return; }
+            if (refuseFactory (r->id)) return;
             const auto id = r->id;
             confirm ("Overwrite preset", "Replace \"" + r->label + "\" with the current kick?", [this, id]
             {
@@ -902,6 +907,7 @@ ManagerOverlay::ManagerOverlay (CetanuProcessor& p, Kind k, int target, std::fun
         addButton ("ADD FILES", [this]
         {
             const auto folder = currentFolderPath().fromFirstOccurrenceOf ("samples", false, false).trimCharactersAtStart ("/");
+            if (refuseFactory (folder)) return;
             chooser = std::make_unique<juce::FileChooser> ("Add audio to the Sound Vault",
                 juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
@@ -940,6 +946,7 @@ ManagerOverlay::ManagerOverlay (CetanuProcessor& p, Kind k, int target, std::fun
         auto* r = selected();
         if (r == nullptr) return;
         const Row row = *r;
+        if (refuseFactory (row.id)) return;
         const auto initial = row.isFolder ? njo::mgr::leafRel (row.id.fromFirstOccurrenceOf (area(), false, false).trimCharactersAtStart ("/"))
                                           : (kind == Bank ? row.label : njo::mgr::stemOf (njo::mgr::leafRel (row.id)));
         prompt (row.isFolder ? "Rename folder" : "Rename", initial, [this, row] (juce::String to)
@@ -981,6 +988,7 @@ ManagerOverlay::ManagerOverlay (CetanuProcessor& p, Kind k, int target, std::fun
     addButton ("NEW FOLDER", [this]
     {
         const auto parent = currentFolderPath();
+        if (refuseFactory (parent)) return;
         prompt ("New folder", "New folder", [this, parent] (juce::String n)
         {
             setStatus (proc.getStore().folderCreate (parent, n).isNotEmpty() ? "FOLDER CREATED" : "COULD NOT CREATE FOLDER");
@@ -1019,7 +1027,25 @@ juce::String ManagerOverlay::currentFolderPath() const
         if (r->isFolder) return r->id;
         return r->folder.isEmpty() ? area() : area() + "/" + r->folder;
     }
-    return area();
+    return curFolder.isEmpty() ? area() : area() + "/" + curFolder;
+}
+
+bool ManagerOverlay::isFactory (const juce::String& s) const { return ("/" + s + "/").contains ("/Factory/"); }
+
+bool ManagerOverlay::refuseFactory (const juce::String& s)
+{
+    if (! isFactory (s)) return false;
+    setStatus ("FACTORY IS READ ONLY - USE THE USER FOLDER");
+    return true;
+}
+
+void ManagerOverlay::enterFolder (const juce::String& rel)
+{
+    curFolder = rel;
+    search.setText ({}, false);
+    favOnly.setToggleState (false, juce::dontSendNotification);
+    list.deselectAllRows();
+    rescan();
 }
 
 void ManagerOverlay::rescan()
@@ -1029,6 +1055,7 @@ void ManagerOverlay::rescan()
     const auto q = search.getText().trim().toLowerCase();
     const bool onlyFav = favOnly.getToggleState();
     const auto prefix = kind == Bank ? "p:" : "s:";
+    flat = q.isNotEmpty() || onlyFav;
 
     struct Item { juce::String id, label, folder; double dur = 0; juce::int64 size = 0; };
     std::vector<Item> items;
@@ -1039,35 +1066,40 @@ void ManagerOverlay::rescan()
 
     auto folders = proc.getStore().folders (area());
     std::sort (folders.begin(), folders.end(), [] (const juce::String& a, const juce::String& b) { return a.compareNatural (b) < 0; });
+    std::sort (items.begin(), items.end(), [] (const Item& a, const Item& b) { return a.label.compareNatural (b.label) < 0; });
+    if (curFolder.isNotEmpty() && std::find (folders.begin(), folders.end(), curFolder) == folders.end()) curFolder = {};   // the folder is gone
 
     rows.clear();
-    auto addItemsOf = [&] (const juce::String& folder, int depth)
+    auto addItem = [&] (const Item& it)
     {
+        Row r; r.id = it.id; r.label = it.label; r.folder = it.folder; r.fav = fav.count (prefix + it.id) > 0; r.dur = it.dur; r.size = it.size;
+        rows.push_back (r);
+    };
+    if (flat)
+    {
+        // a search looks through every folder
         for (auto& it : items)
         {
-            if (it.folder != folder) continue;
-            const bool isFav = fav.count (prefix + it.id) > 0;
-            if (onlyFav && ! isFav) continue;
+            if (onlyFav && fav.count (prefix + it.id) == 0) continue;
             if (q.isNotEmpty() && ! (it.label.toLowerCase().contains (q) || it.folder.toLowerCase().contains (q))) continue;
-            Row r; r.id = it.id; r.label = it.label; r.folder = it.folder; r.depth = depth; r.fav = isFav; r.dur = it.dur; r.size = it.size;
-            rows.push_back (r);
+            addItem (it);
         }
-    };
-    addItemsOf ({}, 0);
-    for (auto& f : folders)
+    }
+    else
     {
-        Row hdr; hdr.isFolder = true; hdr.id = area() + "/" + f; hdr.label = njo::mgr::leafRel (f);
-        hdr.depth = f.contains ("/") ? f.retainCharacters ("/").length() + 1 : 1;
-        const size_t before = rows.size();
-        addItemsOf (f, hdr.depth);
-        if (q.isNotEmpty() || onlyFav) { if (rows.size() == before) continue; } // hide empty folders while filtering
-        rows.insert (rows.begin() + (long) before, hdr);
+        // explorer view: the sub folders of the folder being viewed, then its files
+        for (auto& f : folders)
+        {
+            if (njo::mgr::parentRel (f) != curFolder) continue;
+            Row hdr; hdr.isFolder = true; hdr.id = area() + "/" + f; hdr.label = njo::mgr::leafRel (f);
+            rows.push_back (hdr);
+        }
+        for (auto& it : items) if (it.folder == curFolder) addItem (it);
     }
     list.updateContent();
     int sel = -1;
     for (size_t i = 0; i < rows.size(); ++i) if (rows[i].id == keepId) sel = (int) i;
     if (sel >= 0) list.selectRow (sel);
-    else if (! rows.empty() && selected() == nullptr) list.selectRow (0);
     list.repaint();
     updatePreview();
     repaint();
@@ -1075,7 +1107,7 @@ void ManagerOverlay::rescan()
 
 void ManagerOverlay::loadRow (const Row& r, int slot)
 {
-    if (r.isFolder) { setStatus ("SELECT A FILE, NOT A FOLDER"); return; }
+    if (r.isFolder) { enterFolder (r.id.fromFirstOccurrenceOf (area(), false, false).trimCharactersAtStart ("/")); return; }
     if (kind == Bank)
     {
         if (proc.loadPreset (r.id))
@@ -1114,10 +1146,11 @@ void ManagerOverlay::moveMenu()
     auto* r = selected();
     if (r == nullptr || r->isFolder) { setStatus ("SELECT A FILE FIRST"); return; }
     const auto id = r->id;
+    if (refuseFactory (id)) return;
     juce::PopupMenu m;
     m.addItem (1, "(top level)");
     auto folders = proc.getStore().folders (area());
-    for (size_t i = 0; i < folders.size(); ++i) m.addItem ((int) i + 2, folders[i]);
+    for (size_t i = 0; i < folders.size(); ++i) m.addItem ((int) i + 2, folders[i], ! isFactory (folders[i]));
     m.showMenuAsync (juce::PopupMenu::Options(), [this, id, folders] (int pick)
     {
         if (pick <= 0) return;
@@ -1155,6 +1188,38 @@ void ManagerOverlay::paint (juce::Graphics& g)
     using namespace theme;
     g.fillAll (juce::Colours::black.withAlpha (0.65f));
     paintCard (g, panelRect.toFloat(), kind == Bank ? "Preset Bank" : "Sound Vault");
+
+    // path bar: Samples > Factory > Kicks, every part is clickable
+    paintInset (g, pathRect.toFloat(), 3.0f);
+    pathHits.clear();
+    {
+        juce::StringArray parts;
+        parts.add (kind == Bank ? "Presets" : "Samples");
+        if (flat) parts.add ("search results");
+        else if (curFolder.isNotEmpty()) parts.addArray (juce::StringArray::fromTokens (curFolder, "/", ""));
+        g.setFont (condensed (14.0f));
+        int x = pathRect.getX() + 8;
+        for (int i = 0; i < parts.size(); ++i)
+        {
+            const bool last = i == parts.size() - 1;
+            const int w = juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), parts[i].toUpperCase()) + 4;
+            g.setColour (last ? juce::Colours::white : orange);
+            g.drawText (parts[i].toUpperCase(), x, pathRect.getY(), w, pathRect.getHeight(), juce::Justification::centredLeft);
+            if (! flat)
+            {
+                juce::StringArray up;
+                for (int k = 1; k <= i; ++k) up.add (parts[k]);
+                pathHits.push_back ({ juce::Rectangle<int> (x, pathRect.getY(), w, pathRect.getHeight()), up.joinIntoString ("/") });
+            }
+            x += w;
+            if (! last)
+            {
+                g.setColour (dim);
+                g.drawText (juce::String::charToString (0x203a), x, pathRect.getY(), 16, pathRect.getHeight(), juce::Justification::centred);
+                x += 16;
+            }
+        }
+    }
 
     if (kind == Vault)
     {
@@ -1200,6 +1265,12 @@ void ManagerOverlay::paintListBoxItem (int row, juce::Graphics& g, int w, int h,
     auto name = r.label;
     if (kind == Bank && r.id == proc.getCurrentPresetId()) name += "   (current)";
     g.drawText ((r.fav ? juce::String::charToString (0x2605) + " " : juce::String ("  ")) + name, x, 0, w - x - 90, h, juce::Justification::centredLeft);
+    if (flat && r.folder.isNotEmpty())
+    {
+        g.setColour (isSelected ? juce::Colours::white.withAlpha (0.7f) : dim);
+        g.setFont (mono (10.0f));
+        g.drawText (r.folder, w - 90 - 220, 0, 214, h, juce::Justification::centredRight);
+    }
     if (kind == Vault)
     {
         g.setColour (isSelected ? juce::Colours::white.withAlpha (0.8f) : dim);
@@ -1222,6 +1293,11 @@ void ManagerOverlay::resized()
     favOnly.setBounds (bar.removeFromRight (110));
     search.setBounds (bar);
     r.removeFromTop (6);
+    auto pathBar = r.removeFromTop (24);
+    upBtn.setBounds (pathBar.removeFromLeft (30));
+    pathBar.removeFromLeft (6);
+    pathRect = pathBar;
+    r.removeFromTop (6);
     list.setBounds (r);
 
     if (kind == Vault) { previewRect = right.removeFromTop (70); right.removeFromTop (8); }
@@ -1234,12 +1310,14 @@ void ManagerOverlay::resized()
 
 void ManagerOverlay::mouseDown (const juce::MouseEvent& e)
 {
-    if (! panelRect.contains (e.getPosition()) && onClose) onClose(); // click on the scrim closes
+    if (! panelRect.contains (e.getPosition()) && onClose) { onClose(); return; } // click on the scrim closes
+    for (auto& h : pathHits) if (h.first.contains (e.getPosition())) { enterFolder (h.second); return; }
 }
 
 void ManagerOverlay::filesDropped (const juce::StringArray& files, int, int)
 {
     const auto folder = currentFolderPath().fromFirstOccurrenceOf ("samples", false, false).trimCharactersAtStart ("/");
+    if (refuseFactory (folder)) return;
     int n = 0;
     for (auto& f : files) if (isAudioFile (f) && proc.importToVault (juce::File (f), folder).isNotEmpty()) ++n;
     setStatus (juce::String (n) + " FILE(S) ADDED");
@@ -1249,6 +1327,8 @@ void ManagerOverlay::filesDropped (const juce::StringArray& files, int, int)
 bool ManagerOverlay::keyPressed (const juce::KeyPress& k)
 {
     if (k == juce::KeyPress::escapeKey) { if (onClose) onClose(); return true; }
+    if (k == juce::KeyPress::backspaceKey && search.getText().isEmpty() && ! search.hasKeyboardFocus (false)) { enterFolder (njo::mgr::parentRel (curFolder)); return true; }
+    if (k == juce::KeyPress::returnKey) { if (auto* r = selected()) if (r->isFolder) { loadRow (*r, -1); return true; } }
     return false;
 }
 } // namespace kfui

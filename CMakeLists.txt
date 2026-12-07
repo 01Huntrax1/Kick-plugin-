@@ -52,8 +52,10 @@ if(CETANU_BUILD_PLUGIN)
     target_sources(Cetanu PRIVATE
         plugin/PluginProcessor.cpp
         plugin/PluginEditor.cpp
+        plugin/PluginFactory.cpp
         plugin/njo/NjoTheme.cpp
-        plugin/njo/NjoManagerStore.cpp)
+        plugin/njo/NjoManagerStore.cpp
+        plugin/njo/NjoFactorySamples.cpp)
 
     target_compile_definitions(Cetanu PUBLIC
         JUCE_WEB_BROWSER=0
@@ -65,7 +67,7 @@ if(CETANU_BUILD_PLUGIN)
         juce_add_console_app(CetanuProcessorTest PRODUCT_NAME "CetanuProcessorTest")
         target_sources(CetanuProcessorTest PRIVATE
             tests/test_plugin.cpp plugin/PluginProcessor.cpp plugin/PluginEditor.cpp
-            plugin/njo/NjoTheme.cpp plugin/njo/NjoManagerStore.cpp)
+            plugin/PluginFactory.cpp plugin/njo/NjoTheme.cpp plugin/njo/NjoManagerStore.cpp plugin/njo/NjoFactorySamples.cpp)
         target_include_directories(CetanuProcessorTest PRIVATE plugin plugin/njo)
         target_compile_definitions(CetanuProcessorTest PRIVATE
             JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1

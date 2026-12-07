@@ -209,6 +209,7 @@ public:
     bool isInterestedInFileDrag (const juce::StringArray&) override { return kind == Vault; }
     void filesDropped (const juce::StringArray&, int, int) override;
     bool keyPressed (const juce::KeyPress&) override;
+    void showFolderForTest (const juce::String& rel) { enterFolder (rel); }
 
 private:
     struct Row
@@ -230,7 +231,10 @@ private:
 
     const Row* selected() const;
     juce::String area() const { return kind == Bank ? "presets" : "samples"; }
-    juce::String currentFolderPath() const;   // "presets/A" for the selected item or folder, else the area itself
+    juce::String currentFolderPath() const;   // "presets/A": the selected folder / the folder of the selected item, else the folder being viewed
+    void enterFolder (const juce::String& rel);   // explorer navigation ("" = the area itself)
+    bool isFactory (const juce::String& pathOrId) const;   // inside a Factory folder: read only (except delete)
+    bool refuseFactory (const juce::String& pathOrId);     // says so in the status line and returns true
     void rescan();
     void loadRow (const Row&, int slot);
     void updatePreview();
@@ -245,6 +249,11 @@ private:
     int targetSlot; // -1 = no target: offer LOAD TO LAYER...
     std::function<void()> onClose;
     std::vector<Row> rows;
+    juce::String curFolder;                 // folder being viewed, relative to the area ("" = root)
+    bool flat = false;                      // searching / favourites: every match from every folder
+    juce::Rectangle<int> pathRect;
+    std::vector<std::pair<juce::Rectangle<int>, juce::String>> pathHits;
+    juce::TextButton upBtn { juce::String::charToString (0x2191) };
     juce::ListBox list;
     juce::TextEditor search;
     juce::ToggleButton favOnly;
@@ -270,6 +279,7 @@ public:
 
     // used by the screenshot test
     void showPageForTest (int pg) { showPage (pg); }
+    void overlayFolderForTest (const juce::String& rel) { if (overlay != nullptr) overlay->showFolderForTest (rel); }
     void showRackForTest (int item) { rackBox.setSelectedId (item + 1, juce::sendNotificationSync); }
     void openOverlayForTest (int kind) { openOverlay (kind == 0 ? kfui::ManagerOverlay::Bank : kfui::ManagerOverlay::Vault, -1); }
 

@@ -16,6 +16,7 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     CetanuProcessor p;
+    p.waitForFactoryInstall();
     p.setPlayConfigDetails (0, 2, 44100.0, 512);
     p.prepareToPlay (44100.0, 512);
 
@@ -69,6 +70,8 @@ int main (int argc, char** argv)
         ed->showPageForTest (0);
         ed->openOverlayForTest (0); shot ("bank");
         ed->openOverlayForTest (1); shot ("vault");
+        ed->overlayFolderForTest ("Factory/Kicks"); shot ("vault2");
+        ed->overlayFolderForTest ("Factory/Drums"); shot ("vault3");
         base = nullptr;
         p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); });
         // clean up what the demo created

@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "PluginFactory.h"
 #include "PluginEditor.h"
 
 #include <algorithm>
@@ -65,6 +66,11 @@ CetanuProcessor::CetanuProcessor()
       keyboardState()
 {
     formats.registerBasicFormats();
+    if (juce::SystemStats::getEnvironmentVariable ("CETANU_NO_FACTORY", {}).isEmpty())
+    {
+        const auto root = getRoot();
+        factoryThread = std::thread ([root] { cetanu::installFactory (root); });
+    }
     for (auto& v : paramValue) v = 0.0f;
     for (auto& d : paramDirty) d = false;
 
@@ -103,6 +109,7 @@ CetanuProcessor::CetanuProcessor()
 
 CetanuProcessor::~CetanuProcessor()
 {
+    waitForFactoryInstall();
     cancelPendingUpdate();
     for (auto& b : bindings) apvts.removeParameterListener (b.id, this);
     apvts.removeParameterListener ("hostSync", this);

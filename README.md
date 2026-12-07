@@ -22,8 +22,8 @@ You roll a kick, lock the parts you like, tweak each layer, tighten the low end 
 - **Presets and undo:** user presets (saved as small text files), undo/redo, full state saved in the DAW project.
 
 - **Sample source:** every layer has a SOURCE switch (Synth or Sample). Switching keeps the other source, so you can flip back and forth. Drop audio on a row or pick it from the Sound Vault. The SAMPLE tab edits the chosen layer: trim markers, level, pitch (length kept), stretch (pitch kept), fades, 8 memory cells. Randomize leaves sample layers alone. Samples are embedded in the preset and the DAW project.
-- **Preset Bank:** presets as `.njopreset` files in `Documents/Cetanu/Presets` with folders, search, favourites, rename, move, overwrite.
-- **Sound Vault:** your own samples in `Documents/Cetanu/Samples` with the same folder/favourite handling, load into any layer.
+- **Preset Bank / Sound Vault:** real folders in `Documents/Cetanu/`, laid out like njohrr's vault: `Presets/` and `Samples/`, each with `Factory/` (ships with the plugin, read only except delete) and `User/` (yours). Explorer view with a path bar (every part clickable, up arrow, Backspace), search across all folders, favourites, rename, move, new folder, OPEN FOLDER, RESCAN, drag audio in.
+- **Factory content,** written once on the first start in the background (marker `.cetanu-1` / `.factory-2` per `Factory` folder: later versions append, files you delete stay deleted): `Samples/Factory/Drums|Bass|Tonal|Pads|FX` (115 sounds synthesised in code, taken from njohrr), `Samples/Factory/Kicks/<Style>` (4 whole kicks per style), `Samples/Factory/Layers/<Role>` (single layers: Punch, Crunch, Rumble, Transient, Tail) and `Presets/Factory/<Style>` (4 presets per style). Everything is synthesised by the engine, so no recordings and no licences. Set `CETANU_NO_FACTORY=1` to skip the install.
 - **UI:** tabbed Njo-style interface (Sound, Sample, FX), ported from the native JUCE UI of [njohrr](https://github.com/01Huntrax1/njhorr) (branch `feat/modular-fx-rack`).
 
 ### Not in this version (compared to commercial kick builders)
@@ -54,7 +54,7 @@ cmake --build build-core && ./build-core/kick_tests
 
 - `core/` JUCE-free engine: synthesis, styles, randomizer, align, FX, patch (de)serialisation
 - `plugin/` JUCE processor and editor
-- `plugin/njo/` theme and file store vendored from njohrr (GPL-3.0)
+- `plugin/njo/` theme, file store and factory samples vendored from njohrr (GPL-3.0); `plugin/PluginFactory.cpp` writes the factory content
 - `tools/kickgen.cpp` command-line renderer
 - `tests/` engine tests and a headless processor test (`--snapshot out.png` renders the editor)
 
