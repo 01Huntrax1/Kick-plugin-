@@ -66,6 +66,13 @@ public:
 
     // ---- shared file store (Documents/Cetanu/{Presets,Samples}); ids are paths relative to the area folder
     njo::mgr::Store& getStore() { return store; }
+    // plays a vault sample through the plugin output (the Sound Vault's click-to-preview); a new call replaces the old one
+    void auditionSample (std::shared_ptr<const kf::SampleData> d)
+    {
+        const juce::SpinLock::ScopedLockType l (auditionLock);
+        auditionData = std::move (d); auditionPos = 0.0;
+    }
+    void stopAudition() { auditionSample (nullptr); }
     void waitForFactoryInstall() { if (factoryThread.joinable()) factoryThread.join(); }   // the factory files are written in the background
     juce::File getRoot() const;
     juce::File getPresetFolder() const;
@@ -142,6 +149,9 @@ private:
 
     kf::KickPatch patch;
     juce::String currentPresetName { "Init" }, currentPresetId;
+    juce::SpinLock auditionLock;
+    std::shared_ptr<const kf::SampleData> auditionData;
+    double auditionPos = 0.0;
     std::thread factoryThread;
     njo::mgr::Store store { juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Cetanu") };
     std::map<juce::String, double> durCache;

@@ -248,6 +248,7 @@ public:
     void filesDropped (const juce::StringArray&, int, int) override;
     bool keyPressed (const juce::KeyPress&) override;
     void showFolderForTest (const juce::String& rel) { enterFolder (rel); }
+    ~ManagerOverlay() override;
 
 private:
     struct Row
@@ -292,6 +293,25 @@ private:
     juce::Rectangle<int> pathRect;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> pathHits;
     juce::TextButton upBtn { juce::String::charToString (0x2191) };
+
+    // left pane: the folder tree (like the Windows explorer), ▸ / ▾ opens and closes the sub folders
+    struct TreeRow { juce::String rel, label; int depth = 0; bool hasKids = false, open = false; };
+    struct TreeModel : juce::ListBoxModel
+    {
+        explicit TreeModel (ManagerOverlay& o) : owner (o) {}
+        int getNumRows() override { return (int) owner.treeRows.size(); }
+        void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+        void listBoxItemClicked (int row, const juce::MouseEvent&) override;
+        ManagerOverlay& owner;
+    };
+    void rebuildTree (const std::vector<juce::String>& folders);
+    std::vector<TreeRow> treeRows;
+    std::set<juce::String> expanded;
+    TreeModel treeModel { *this };
+    juce::ListBox treeList;
+    juce::Rectangle<int> headerRect;
+    juce::TextButton playBtn { juce::String::charToString (0x25b6) }, stopBtn { juce::String::charToString (0x25a0) };
+    juce::ToggleButton autoPlay;
     juce::ListBox list;
     juce::TextEditor search;
     juce::ToggleButton favOnly;

@@ -730,6 +730,25 @@ void CetanuProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     }
     renderVoices (pos, numSamples - pos);
 
+    {
+        const juce::SpinLock::ScopedTryLockType l (auditionLock);
+        if (l.isLocked() && auditionData != nullptr)
+        {
+            const auto& d = auditionData->mono;
+            const double ratio = (double) auditionData->rate / std::max (1.0, sampleRate);
+            const double last = (double) d.size() - 1.0;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                if (auditionPos >= last) { auditionData = nullptr; break; }
+                const int idx = (int) auditionPos;
+                const float fr = (float) (auditionPos - idx);
+                const float v = (d[(size_t) idx] * (1.0f - fr) + d[(size_t) idx + 1] * fr) * 0.8f;
+                for (int ch = 0; ch < numCh; ++ch) buffer.addSample (ch, i, v);
+                auditionPos += ratio;
+            }
+        }
+    }
+
     float pk = 0.0f;
     for (int ch = 0; ch < numCh; ++ch) pk = std::max (pk, buffer.getMagnitude (ch, 0, numSamples));
     outPeak.store (std::max (pk, outPeak.load() * 0.9f));

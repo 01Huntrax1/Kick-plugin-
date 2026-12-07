@@ -1144,6 +1144,24 @@ ManagerOverlay::ManagerOverlay (CetanuProcessor& p, Kind k, int target, std::fun
 
     closeBtn.onClick = [this] { if (onClose) onClose(); };
     addAndMakeVisible (closeBtn);
+    treeList.setModel (&treeModel);
+    treeList.setRowHeight (24);
+    treeList.setColour (juce::ListBox::backgroundColourId, juce::Colours::black.withAlpha (0.35f));
+    treeList.setColour (juce::ListBox::outlineColourId, juce::Colours::white.withAlpha (0.1f));
+    treeList.setOutlineThickness (1);
+    addAndMakeVisible (treeList);
+    if (kind == Vault)
+    {
+        autoPlay.setButtonText ("Auto-play on click");
+        autoPlay.setToggleState (true, juce::dontSendNotification);
+        addAndMakeVisible (autoPlay);
+        playBtn.setTooltip ("Play the selected sample");
+        stopBtn.setTooltip ("Stop");
+        playBtn.onClick = [this] { if (preview != nullptr) proc.auditionSample (preview); };
+        stopBtn.onClick = [this] { proc.stopAudition(); };
+        addAndMakeVisible (playBtn);
+        addAndMakeVisible (stopBtn);
+    }
     upBtn.setTooltip ("Up one folder");
     upBtn.onClick = [this] { enterFolder (njo::mgr::parentRel (curFolder)); };
     addAndMakeVisible (upBtn);
@@ -1324,6 +1342,67 @@ void ManagerOverlay::enterFolder (const juce::String& rel)
     rescan();
 }
 
+ManagerOverlay::~ManagerOverlay() { proc.stopAudition(); }
+
+void ManagerOverlay::TreeModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool isSelected)
+{
+    using namespace theme;
+    if (row < 0 || row >= (int) owner.treeRows.size()) return;
+    const auto& t = owner.treeRows[(size_t) row];
+    if (isSelected)
+    {
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffa3140c), 0, 0, juce::Colour (0xff5a0b07), 0, (float) h, false));
+        g.fillRect (0, 0, w, h);
+    }
+    const int x = 6 + t.depth * 14;
+    g.setColour (isSelected ? juce::Colours::white : orange);
+    g.setFont (condensed (13.0f));
+    if (t.hasKids) g.drawText (juce::String::charToString (t.open ? 0x25be : 0x25b8), x, 0, 14, h, juce::Justification::centred);
+    g.setColour (isSelected ? juce::Colours::white : (t.depth == 0 ? juce::Colour (0xffffb199) : ink));
+    g.setFont (condensed (14.0f));
+    g.drawText (t.label.toUpperCase(), x + 16, 0, w - x - 18, h, juce::Justification::centredLeft);
+}
+
+void ManagerOverlay::TreeModel::listBoxItemClicked (int row, const juce::MouseEvent& e)
+{
+    if (row < 0 || row >= (int) owner.treeRows.size()) return;
+    const auto t = owner.treeRows[(size_t) row];
+    if (t.hasKids && e.x >= 4 + t.depth * 14 && e.x < 22 + t.depth * 14)
+    {
+        if (t.open) owner.expanded.erase (t.rel); else owner.expanded.insert (t.rel);
+        owner.rescan();
+        return;
+    }
+    owner.enterFolder (t.rel);
+}
+
+void ManagerOverlay::rebuildTree (const std::vector<juce::String>& folders)
+{
+    // the folders on the way to the folder being viewed are always open
+    for (juce::String f = curFolder; f.isNotEmpty(); f = njo::mgr::parentRel (f)) expanded.insert (njo::mgr::parentRel (f));
+    expanded.insert ({});
+    treeRows.clear();
+    treeRows.push_back ({ {}, kind == Bank ? "Presets" : "Samples", 0, ! folders.empty(), expanded.count ({}) > 0 });
+    std::function<void (const juce::String&, int)> add = [&] (const juce::String& parent, int depth)
+    {
+        for (auto& f : folders)
+        {
+            if (njo::mgr::parentRel (f) != parent) continue;
+            bool kids = false;
+            for (auto& g2 : folders) if (njo::mgr::parentRel (g2) == f) { kids = true; break; }
+            const bool open = expanded.count (f) > 0;
+            treeRows.push_back ({ f, njo::mgr::leafRel (f), depth, kids, open });
+            if (kids && open) add (f, depth + 1);
+        }
+    };
+    if (expanded.count ({}) > 0) add ({}, 1);
+    treeList.updateContent();
+    int sel = -1;
+    if (! flat) for (size_t i = 0; i < treeRows.size(); ++i) if (treeRows[i].rel == curFolder) sel = (int) i;
+    if (sel >= 0) treeList.selectRow (sel, true, false); else treeList.deselectAllRows();
+    treeList.repaint();
+}
+
 void ManagerOverlay::rescan()
 {
     const auto keepId = selected() != nullptr ? selected()->id : juce::String();
@@ -1372,6 +1451,7 @@ void ManagerOverlay::rescan()
         }
         for (auto& it : items) if (it.folder == curFolder) addItem (it);
     }
+    rebuildTree (folders);
     list.updateContent();
     int sel = -1;
     for (size_t i = 0; i < rows.size(); ++i) if (rows[i].id == keepId) sel = (int) i;
@@ -1415,6 +1495,11 @@ void ManagerOverlay::updatePreview()
     preview = nullptr;
     if (kind == Vault)
         if (auto* r = selected()) if (! r->isFolder) preview = proc.getVaultSample (r->id);
+    if (kind == Vault)
+    {
+        if (preview != nullptr && autoPlay.getToggleState()) proc.auditionSample (preview);   // click to hear it
+        else proc.stopAudition();
+    }
 }
 
 void ManagerOverlay::moveMenu()
@@ -1464,6 +1549,20 @@ void ManagerOverlay::paint (juce::Graphics& g)
     using namespace theme;
     g.fillAll (juce::Colours::black.withAlpha (0.65f));
     paintCard (g, panelRect.toFloat(), kind == Bank ? "Preset Bank" : "Sound Vault");
+
+    // column header of the list
+    {
+        g.setColour (dim);
+        g.setFont (mono (10.0f, true));
+        g.drawText (flat ? "NAME / FOLDER" : "NAME", headerRect.getX() + 8, headerRect.getY(), 300, headerRect.getHeight(), juce::Justification::centredLeft);
+        if (kind == Vault)
+        {
+            g.drawText ("LENGTH", headerRect.getRight() - 160, headerRect.getY(), 60, headerRect.getHeight(), juce::Justification::centredRight);
+            g.drawText ("SIZE", headerRect.getRight() - 90, headerRect.getY(), 76, headerRect.getHeight(), juce::Justification::centredRight);
+        }
+        g.setColour (juce::Colours::white.withAlpha (0.12f));
+        g.drawHorizontalLine (headerRect.getBottom() - 1, (float) headerRect.getX(), (float) headerRect.getRight());
+    }
 
     // path bar: Samples > Factory > Kicks, every part is clickable
     paintInset (g, pathRect.toFloat(), 3.0f);
@@ -1540,31 +1639,34 @@ void ManagerOverlay::paintListBoxItem (int row, juce::Graphics& g, int w, int h,
     g.setFont (condensed (14.0f));
     auto name = r.label;
     if (kind == Bank && r.id == proc.getCurrentPresetId()) name += "   (current)";
-    g.drawText ((r.fav ? juce::String::charToString (0x2605) + " " : juce::String ("  ")) + name, x, 0, w - x - 90, h, juce::Justification::centredLeft);
+    g.drawText ((r.fav ? juce::String::charToString (0x2605) + " " : juce::String ("  ")) + name, x, 0, w - x - (kind == Vault ? 170 : 90), h, juce::Justification::centredLeft);
     if (flat && r.folder.isNotEmpty())
     {
         g.setColour (isSelected ? juce::Colours::white.withAlpha (0.7f) : dim);
         g.setFont (mono (10.0f));
-        g.drawText (r.folder, w - 90 - 220, 0, 214, h, juce::Justification::centredRight);
+        g.drawText (r.folder, w - 170 - 220, 0, 214, h, juce::Justification::centredRight);
     }
     if (kind == Vault)
     {
         g.setColour (isSelected ? juce::Colours::white.withAlpha (0.8f) : dim);
         g.setFont (mono (10.0f));
         g.drawText (njo::mgr::fmtBytes (r.size), w - 84, 0, 76, h, juce::Justification::centredRight);
+        g.drawText (r.dur > 0.0 ? juce::String (r.dur, 2) + " s" : juce::String ("-"), w - 160, 0, 60, h, juce::Justification::centredRight);
     }
 }
 
 void ManagerOverlay::resized()
 {
-    panelRect = getLocalBounds().withSizeKeepingCentre (760, 500);
+    panelRect = getLocalBounds().withSizeKeepingCentre (1000, 600);
     auto r = panelRect.reduced (14);
     r.removeFromTop (30);
     closeBtn.setBounds (panelRect.getRight() - 38, panelRect.getY() + 6, 26, 22);
 
-    auto right = r.removeFromRight (190);
-    r.removeFromRight (12);
+    auto right = r.removeFromRight (170);
+    r.removeFromRight (10);
     status.setBounds (r.removeFromBottom (18));
+    treeList.setBounds (r.removeFromLeft (190));
+    r.removeFromLeft (10);
     auto bar = r.removeFromTop (26);
     favOnly.setBounds (bar.removeFromRight (110));
     search.setBounds (bar);
@@ -1574,9 +1676,19 @@ void ManagerOverlay::resized()
     pathBar.removeFromLeft (6);
     pathRect = pathBar;
     r.removeFromTop (6);
+    headerRect = r.removeFromTop (18);
     list.setBounds (r);
 
-    if (kind == Vault) { previewRect = right.removeFromTop (70); right.removeFromTop (8); }
+    if (kind == Vault)
+    {
+        previewRect = right.removeFromTop (70); right.removeFromTop (6);
+        auto pb = right.removeFromTop (26);
+        playBtn.setBounds (pb.removeFromLeft (80)); pb.removeFromLeft (6);
+        stopBtn.setBounds (pb.removeFromLeft (80));
+        right.removeFromTop (2);
+        autoPlay.setBounds (right.removeFromTop (22));
+        right.removeFromTop (6);
+    }
     for (auto& b : buttons)
     {
         b->setBounds (right.removeFromTop (28));
