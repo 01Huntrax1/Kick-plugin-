@@ -268,6 +268,70 @@ int main()
         CHECK (q.slots[6].isSample && q.slots[6].sampleName == "my kick = 100%.wav" && !q.slots[6].sample, "sample name round trip (no audio)");
     }
 
+    // ---- layer FX rack
+    {
+        auto base = kf::makeStylePatch (1, 4);
+        const auto dry = kf::renderSlot (base.slots[0], sr);
+        for (int t = 0; t < (int) kf::FxType::Count; ++t)
+        {
+            const auto& info = kf::fxTypeInfo ((kf::FxType) t);
+            const int modes = std::max (1, info.numModes);
+            for (int m = 0; m < modes; ++m)
+                for (float pv : { 0.0f, 0.5f, 1.0f })
+                {
+                    kf::SlotParams s = base.slots[0];
+                    kf::FxSlot fx = kf::makeFxSlot ((kf::FxType) t);
+                    fx.mode = m;
+                    for (int k = 0; k < kf::kFxParams; ++k) fx.p[(size_t) k] = pv;
+                    s.rack.slots[0] = fx; s.rack.count = 1;
+                    const auto out = kf::renderSlot (s, sr);
+                    CHECK (finiteAll (out) && out.size() == dry.size(), "fx %s mode %d p=%.1f finite/length", info.name, m, pv);
+                    CHECK (peak (out) <= 1.0001f, "fx %s mode %d p=%.1f levelled (%.3f)", info.name, m, pv, peak (out));
+                    CHECK (! kf::fxParamText ((kf::FxType) t, m, 0, pv).empty(), "fx %s has value text", info.name);
+                }
+            kf::SlotParams s = base.slots[0];
+            s.rack.add ((kf::FxType) t);
+            s.rack.slots[0].p[0] = 0.9f;
+            const auto a = kf::renderSlot (s, sr), b = kf::renderSlot (s, sr);
+            CHECK (a == b, "fx %s deterministic", info.name);
+            s.rack.slots[0].mix = 0.0f;
+            CHECK (kf::renderSlot (s, sr) == dry, "fx %s mix 0 = dry", info.name);
+            s.rack.slots[0].mix = 1.0f; s.rack.slots[0].on = false;
+            CHECK (kf::renderSlot (s, sr) == dry, "fx %s bypass = dry", info.name);
+        }
+        {   // an audible effect really changes the sound
+            kf::SlotParams s = base.slots[0];
+            s.rack.add (kf::FxType::Distortion); s.rack.slots[0].p[0] = 0.9f;
+            CHECK (kf::renderSlot (s, sr) != dry, "distortion changes the layer");
+            // order matters, move / remove work
+            s.rack.add (kf::FxType::Filter);
+            CHECK (s.rack.count == 2, "two effects");
+            kf::SlotParams t = s; t.rack.move (0, 1);
+            CHECK (t.rack.slots[0].type == kf::FxType::Filter && kf::renderSlot (t, sr) != kf::renderSlot (s, sr), "rack order matters");
+            t.rack.remove (0);
+            CHECK (t.rack.count == 1 && t.rack.slots[0].type == kf::FxType::Distortion, "remove");
+            while (s.rack.add (kf::FxType::Eq)) {}
+            CHECK (s.rack.count == kf::kRackSlots, "rack is limited to %d slots", kf::kRackSlots);
+        }
+        {   // survives randomize, slot re-roll and the text format
+            auto p = kf::makeStylePatch (2, 9);
+            p.slots[1].rack.add (kf::FxType::Comb);
+            p.slots[1].rack.add (kf::FxType::Clipper);
+            p.slots[1].rack.slots[1].mode = 2; p.slots[1].rack.slots[1].trimDb = -3.5f; p.slots[1].rack.slots[0].on = false;
+            kf::randomize (p, 31, 0.5f);
+            kf::randomizeSlot (p, 1, 7);
+            CHECK (p.slots[1].rack.count == 2 && p.slots[1].rack.slots[0].type == kf::FxType::Comb, "rack survives rolls");
+            kf::KickPatch q;
+            CHECK (kf::deserializePatch (kf::serializePatch (p), q), "rack patch parses");
+            const auto& rq = q.slots[1].rack;
+            CHECK (rq.count == 2 && rq.slots[1].type == kf::FxType::Clipper && rq.slots[1].mode == 2 && ! rq.slots[0].on, "rack round trip");
+            CHECK (std::fabs (rq.slots[1].trimDb + 3.5f) < 1e-4f, "rack trim round trip");
+            CHECK (kf::renderKick (q, sr) == kf::renderKick (p, sr), "rack patch renders the same after a round trip");
+            kf::Rack r; kf::randomizeRack (r, 5);
+            CHECK (r.count >= 1 && r.count <= 3, "random rack size");
+        }
+    }
+
     if (failures == 0) std::printf ("all kick core tests passed\n");
     return failures == 0 ? 0 : 1;
 }

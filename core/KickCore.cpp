@@ -199,8 +199,12 @@ void rollSlotFromSpec (SlotParams& s, Role role, const RoleSpec& sp, Rng& rng, b
 {
     const float keepVol = s.volumeDb;
     const bool keepLock = s.lock, keepMute = s.mute, keepSolo = s.solo;
+    const SlotParams old = s;
 
     s = SlotParams();
+    s.rack = old.rack;                                   // the layer's effects are the user's, a roll keeps them
+    s.sampleName = old.sampleName; s.sample = old.sample;
+    s.sampleStart = old.sampleStart; s.sampleEnd = old.sampleEnd;
     s.active = true;
     s.role = role;
     s.seed = (uint32_t) (rng.next() & 0xFFFFFFFFu);
@@ -315,6 +319,7 @@ static void resetSynthSlot (SlotParams& s)
     s.mute = keep.mute; s.solo = keep.solo;
     s.sampleName = keep.sampleName; s.sample = keep.sample;
     s.sampleStart = keep.sampleStart; s.sampleEnd = keep.sampleEnd;
+    s.rack = keep.rack;
 }
 
 void randomize (KickPatch& patch, uint32_t seed, float chaos)
@@ -460,6 +465,8 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
 
 void finishSlot (std::vector<float>& out, const SlotParams& s, double sr)
 {
+    // the layer's own effects come first; fades, declick and levelling follow
+    if (s.rack.count > 0) processRack (s.rack, out, sr);
     const int n = (int) out.size();
 
     // user fades
@@ -1027,6 +1034,18 @@ std::string serializePatch (const KickPatch& p)
           << " off=" << s.offsetMs << " man=" << s.manualOffset
           << " sst=" << s.sampleStart << " sen=" << s.sampleEnd << " smp=" << s.isSample << " sname=" << encodeToken (s.sampleName) << "\n";
     }
+    for (int i = 0; i < kMaxSlots; ++i)
+    {
+        const auto& rk = p.slots[(size_t) i].rack;
+        for (int j = 0; j < rk.count; ++j)
+        {
+            const auto& x = rk.slots[(size_t) j];
+            o << "r " << i << " " << j << " type=" << (int) x.type << " on=" << x.on << " mode=" << x.mode
+              << " mix=" << x.mix << " trim=" << x.trimDb;
+            for (int k = 0; k < kFxParams; ++k) o << " p" << k << "=" << x.p[(size_t) k];
+            o << "\n";
+        }
+    }
     const auto& f = p.fx;
     o << "f lock=" << f.lock << " dist=" << f.distOn << " dmode=" << (int) f.distMode
       << " ddrive=" << f.distDriveDb << " dmix=" << f.distMix << " eq=" << f.eqOn
@@ -1078,7 +1097,9 @@ bool deserializePatch (const std::string& text, KickPatch& p)
         ls >> kind;
         if (kind.empty()) continue;
         int idx = 0;
+        int idx2 = 0;
         if (kind == "s" || kind == "e") ls >> idx;
+        if (kind == "r") ls >> idx >> idx2;
         for (auto& [k, v] : parseKV (ls))
         {
             const double d = std::atof (v.c_str());
@@ -1128,6 +1149,18 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "sst") s.sampleStart = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "sen") s.sampleEnd = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "sname") s.sampleName = decodeToken (v);
+            }
+            else if (kind == "r" && idx >= 0 && idx < kMaxSlots && idx2 >= 0 && idx2 < kRackSlots)
+            {
+                auto& rk = r.slots[(size_t) idx].rack;
+                rk.count = std::max (rk.count, idx2 + 1);
+                auto& x = rk.slots[(size_t) idx2];
+                if (k == "type") x.type = (FxType) std::min (std::max (iv, 0), (int) FxType::Count - 1);
+                else if (k == "on") x.on = iv != 0;
+                else if (k == "mode") x.mode = std::min (std::max (iv, 0), 5);
+                else if (k == "mix") x.mix = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "trim") x.trimDb = clampf ((float) d, -24.0f, 12.0f);
+                else if (k.size() == 2 && k[0] == 'p' && k[1] >= '0' && k[1] < '0' + kFxParams) x.p[(size_t) (k[1] - '0')] = clampf ((float) d, 0.0f, 1.0f);
             }
             else if (kind == "f")
             {

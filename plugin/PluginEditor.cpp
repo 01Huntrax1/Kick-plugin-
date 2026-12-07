@@ -186,8 +186,9 @@ void Meter::paint (juce::Graphics& g)
 }
 
 // ------------------------------------------------------------- slot rows ----
-SlotRow::SlotRow (KickForgeProcessor& p, int index, std::function<void (int)> ov, std::function<void (int)> os)
-    : proc (p), idx (index), openVault (std::move (ov)), openSampler (std::move (os))
+SlotRow::SlotRow (KickForgeProcessor& p, int index, std::function<void (int)> ov, std::function<void (int)> os,
+                 std::function<void (int)> orack)
+    : proc (p), idx (index), openVault (std::move (ov)), openSampler (std::move (os)), openRack (std::move (orack))
 {
     addAndMakeVisible (active);
     for (int i = 0; i < (int) kf::Role::Count; ++i) role.addItem (kf::roleName ((kf::Role) i), i + 1);
@@ -204,10 +205,10 @@ SlotRow::SlotRow (KickForgeProcessor& p, int index, std::function<void (int)> ov
     addBar (fin, 0.0, 400.0, 0.5, " ms");
     addBar (fout, 0.0, 400.0, 0.5, " ms");
 
-    for (auto* b : { &dice, &lock, &mute, &solo })
+    for (auto* b : { &fx, &dice, &lock, &mute, &solo })
     {
         addAndMakeVisible (*b);
-        if (b != &dice) b->setClickingTogglesState (true);
+        if (b != &dice && b != &fx) b->setClickingTogglesState (true);
     }
     lock.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffc83d));
     source.setTooltip ("Sound source of this layer: the synth, or a sample from the Sound Vault (drop an audio file on the row to load one)");
@@ -266,6 +267,8 @@ SlotRow::SlotRow (KickForgeProcessor& p, int index, std::function<void (int)> ov
         if (! proc.setSlotSource (idx, smp) && openVault) openVault (idx); // no sample yet: pick one
         refresh (proc.getPatch().slots[(size_t) idx]);
     };
+    fx.setTooltip ("Open the effects of this layer");
+    fx.onClick = [this] { if (openRack) openRack (idx); };
     dice.onClick = [this]
     {
         if (proc.getPatch().slots[(size_t) idx].isSample) { if (openSampler) openSampler (idx); }
@@ -303,10 +306,12 @@ void SlotRow::refresh (const kf::SlotParams& s)
     solo.setToggleState (s.solo, juce::dontSendNotification);
     source.setSelectedId (s.isSample ? 2 : 1, juce::dontSendNotification);
     source.setTooltip (s.isSample ? juce::String ("Sample: ") + s.sampleName : juce::String ("Sound source of this layer: the synth, or a sample from the Sound Vault (drop an audio file on the row to load one)"));
+    fx.setButtonText (s.rack.count > 0 ? "FX " + juce::String (s.rack.count) : juce::String ("FX"));
+    fx.setToggleState (s.rack.count > 0, juce::dontSendNotification);
     dice.setButtonText (s.isSample ? "E" : "R");
     dice.setTooltip (s.isSample ? "Edit this sample (trim, pitch, stretch)" : "Re-roll this part (keeps its volume)");
     const float a = s.active ? 1.0f : 0.4f;
-    for (auto* c : std::initializer_list<juce::Component*> { &role, &curve, &vol, &pitch, &stretch, &fin, &fout, &dice, &lock, &mute, &solo, &source })
+    for (auto* c : std::initializer_list<juce::Component*> { &role, &curve, &vol, &pitch, &stretch, &fin, &fout, &dice, &lock, &mute, &solo, &source, &fx })
         c->setAlpha (a);
     role.setColour (juce::ComboBox::textColourId, roleColour (s.role));
     repaint();
@@ -318,7 +323,7 @@ void SlotRow::resized()
     auto put = [&r] (juce::Component& c, int w) { c.setBounds (r.removeFromLeft (w)); r.removeFromLeft (gap); };
     put (active, wActive); put (role, wRole); put (vol, wVol); put (pitch, wPitch); put (stretch, wStretch);
     put (fin, wFin); put (fout, wFout); put (curve, wCurve);
-    put (source, wSrc); put (dice, wBtn); put (lock, wBtn); put (mute, wBtn); put (solo, wBtn);
+    put (source, wSrc); put (fx, wFx); put (dice, wBtn); put (lock, wBtn); put (mute, wBtn); put (solo, wBtn);
 }
 
 bool SlotRow::isInterestedInFileDrag (const juce::StringArray& f) { return anyAudio (f); }
@@ -358,6 +363,232 @@ void DragSource::mouseDrag (const juce::MouseEvent& e)
     if (! proc.writeKickWav (file)) return;
     if (auto* c = juce::DragAndDropContainer::findParentDragContainerFor (this))
         c->performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
+}
+
+// ------------------------------------------------------------- layer rack --
+RackPanel::RackPanel (KickForgeProcessor& p) : proc (p)
+{
+    for (auto* b : { &addBtn, &diceBtn, &clearBtn }) addAndMakeVisible (*b);
+    addBtn.onClick = [this] { showAddMenu(); };
+    diceBtn.setTooltip ("Replace this layer's effects with a random kick-friendly rack");
+    diceBtn.onClick = [this] { edit ([] (kf::Rack& r) { kf::randomizeRack (r, (uint32_t) juce::Random::getSystemRandom().nextInt()); }); sel = 0; };
+    clearBtn.onClick = [this] { edit ([] (kf::Rack& r) { r = kf::Rack(); }); sel = 0; };
+
+    addAndMakeVisible (modeBox);
+    modeBox.onChange = [this]
+    {
+        if (updating) return;
+        const int m = modeBox.getSelectedId() - 1, i = sel;
+        edit ([i, m] (kf::Rack& r) { if (i < r.count) r.slots[(size_t) i].mode = m; });
+    };
+
+    for (int i = 0; i < kf::kFxParams; ++i)
+        addKnob (knobs[(size_t) i], [i] (kf::FxSlot& x, float v) { x.p[(size_t) i] = v; }, 0.0, 1.0, 0.001);
+    addKnob (mixKnob, [] (kf::FxSlot& x, float v) { x.mix = v; }, 0.0, 1.0, 0.001);
+    addKnob (trimKnob, [] (kf::FxSlot& x, float v) { x.trimDb = v; }, -24.0, 12.0, 0.1);
+    mixKnob.l.setText ("MIX", juce::dontSendNotification);
+    trimKnob.l.setText ("TRIM", juce::dontSendNotification);
+    mixKnob.s.setDoubleClickReturnValue (true, 1.0);
+    trimKnob.s.setDoubleClickReturnValue (true, 0.0);
+    mixKnob.s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; };
+    trimKnob.s.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
+    for (int i = 0; i < kf::kFxParams; ++i)
+        knobs[(size_t) i].s.textFromValueFunction = [this, i] (double v)
+        {
+            const auto& r = rack();
+            if (sel >= r.count) return juce::String();
+            const auto& x = r.slots[(size_t) sel];
+            return juce::String (kf::fxParamText (x.type, x.mode, i, (float) v));
+        };
+    refresh();
+}
+
+void RackPanel::addKnob (Knob& k, std::function<void (kf::FxSlot&, float)> set, double lo, double hi, double step)
+{
+    k.s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+    k.s.setRange (lo, hi, step);
+    k.s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 78, 14);
+    k.s.onDragStart = [this] { proc.checkpoint(); };
+    k.s.onValueChange = [this, &k, set]
+    {
+        if (updating) return;
+        const float v = (float) k.s.getValue();
+        const int i = sel;
+        edit ([i, set, v] (kf::Rack& r) { if (i < r.count) set (r.slots[(size_t) i], v); }, false);
+    };
+    k.l.setJustificationType (juce::Justification::centred);
+    k.l.setFont (theme::condensed (11.0f));
+    k.l.setColour (juce::Label::textColourId, theme::dim);
+    addAndMakeVisible (k.s);
+    addAndMakeVisible (k.l);
+}
+
+void RackPanel::edit (std::function<void (kf::Rack&)> fn, bool undoable)
+{
+    const int l = layer;
+    proc.edit ([l, fn] (kf::KickPatch& k) { fn (k.slots[(size_t) l].rack); }, undoable);
+}
+
+juce::Rectangle<int> RackPanel::rowRect (int i) const
+{
+    return { listCard.getX() + 10, listCard.getY() + 40 + i * 36, listCard.getWidth() - 20, 32 };
+}
+
+void RackPanel::showAddMenu()
+{
+    if (rack().count >= kf::kRackSlots) return;
+    juce::PopupMenu m;
+    std::vector<std::string> cats;
+    for (int t = 0; t < (int) kf::FxType::Count; ++t)
+    {
+        const std::string c = kf::fxTypeInfo ((kf::FxType) t).category;
+        if (std::find (cats.begin(), cats.end(), c) == cats.end()) cats.push_back (c);
+    }
+    for (const auto& c : cats)
+    {
+        juce::PopupMenu sub;
+        for (int t = 0; t < (int) kf::FxType::Count; ++t)
+            if (c == kf::fxTypeInfo ((kf::FxType) t).category) sub.addItem (t + 1, kf::fxTypeInfo ((kf::FxType) t).name);
+        m.addSubMenu (c, sub);
+    }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addBtn), [this] (int id)
+    {
+        if (id <= 0) return;
+        edit ([id] (kf::Rack& r) { r.add ((kf::FxType) (id - 1)); });
+        sel = std::max (0, rack().count - 1);
+        refresh();
+    });
+}
+
+void RackPanel::refresh()
+{
+    const juce::ScopedValueSetter<bool> guard (updating, true);
+    const auto& r = rack();
+    sel = r.count > 0 ? juce::jlimit (0, r.count - 1, sel) : 0;
+    const bool have = sel < r.count;
+    addBtn.setEnabled (r.count < kf::kRackSlots);
+    clearBtn.setEnabled (r.count > 0);
+
+    const int type = have ? (int) r.slots[(size_t) sel].type : -1;
+    if (type != shownType)
+    {
+        shownType = type;
+        modeBox.clear (juce::dontSendNotification);
+        if (have)
+        {
+            const auto& info = kf::fxTypeInfo (r.slots[(size_t) sel].type);
+            for (int i = 0; i < info.numModes; ++i) modeBox.addItem (info.modeNames[i], i + 1);
+            for (int i = 0; i < kf::kFxParams; ++i) knobs[(size_t) i].l.setText (info.paramNames[i], juce::dontSendNotification);
+        }
+        resized();
+    }
+    if (have)
+    {
+        const auto& x = r.slots[(size_t) sel];
+        modeBox.setSelectedId (x.mode + 1, juce::dontSendNotification);
+        for (int i = 0; i < kf::kFxParams; ++i) { knobs[(size_t) i].s.setValue (x.p[(size_t) i], juce::dontSendNotification); knobs[(size_t) i].s.updateText(); }
+        mixKnob.s.setValue (x.mix, juce::dontSendNotification);   mixKnob.s.updateText();
+        trimKnob.s.setValue (x.trimDb, juce::dontSendNotification); trimKnob.s.updateText();
+        const float a = x.on ? 1.0f : 0.45f;
+        for (auto& k : knobs) { k.s.setAlpha (a); k.l.setAlpha (a); }
+    }
+    repaint();
+}
+
+void RackPanel::resized()
+{
+    auto b = getLocalBounds();
+    listCard = b.removeFromLeft (310);
+    b.removeFromLeft (12);
+    pageCard = b;
+
+    auto btns = juce::Rectangle<int> (listCard.getX() + 10, listCard.getBottom() - 38, listCard.getWidth() - 20, 28);
+    addBtn.setBounds (btns.removeFromLeft (100)); btns.removeFromLeft (6);
+    diceBtn.setBounds (btns.removeFromLeft (120)); btns.removeFromLeft (6);
+    clearBtn.setBounds (btns);
+
+    const bool have = shownType >= 0;
+    const auto& info = have ? kf::fxTypeInfo ((kf::FxType) shownType) : kf::fxTypeInfo (kf::FxType::Distortion);
+    auto c = pageCard.reduced (16, 0);
+    c.removeFromTop (38);
+    modeBox.setBounds (c.removeFromTop (28).removeFromLeft (170));
+    modeBox.setVisible (have && info.numModes > 0);
+    c.removeFromTop (14);
+    auto row = c.removeFromTop (130);
+    const int cw = std::min (130, row.getWidth() / kf::kFxParams);
+    for (int i = 0; i < kf::kFxParams; ++i)
+    {
+        auto cell = row.removeFromLeft (cw);
+        const bool vis = have && i < info.numParams;
+        knobs[(size_t) i].l.setBounds (cell.removeFromTop (14));
+        knobs[(size_t) i].s.setBounds (cell);
+        knobs[(size_t) i].s.setVisible (vis);
+        knobs[(size_t) i].l.setVisible (vis);
+    }
+    c.removeFromTop (20);
+    auto row2 = c.removeFromTop (130);
+    auto mixCell = row2.removeFromLeft (cw), trimCell = row2.removeFromLeft (cw);
+    mixKnob.l.setBounds (mixCell.removeFromTop (14)); mixKnob.s.setBounds (mixCell);
+    trimKnob.l.setBounds (trimCell.removeFromTop (14)); trimKnob.s.setBounds (trimCell);
+    for (auto* k : { &mixKnob, &trimKnob }) { k->s.setVisible (have); k->l.setVisible (have); }
+}
+
+void RackPanel::paint (juce::Graphics& g)
+{
+    using namespace theme;
+    const auto& r = rack();
+    paintCard (g, listCard.toFloat(), "Layer " + juce::String (layer + 1) + " effects");
+    paintCard (g, pageCard.toFloat(), sel < r.count ? juce::String (kf::fxTypeInfo (r.slots[(size_t) sel].type).name) : juce::String ("Effect"));
+
+    if (r.count == 0)
+    {
+        g.setColour (dim);
+        g.setFont (condensed (13.0f).withExtraKerningFactor (0.08f));
+        g.drawText ("NO EFFECTS ON THIS LAYER", listCard.withTrimmedTop (40).withHeight (40), juce::Justification::centred);
+        g.drawText ("USE + ADD FX", pageCard, juce::Justification::centred);
+    }
+    for (int i = 0; i < r.count; ++i)
+    {
+        const auto& x = r.slots[(size_t) i];
+        const auto rr = rowRect (i).toFloat();
+        const bool selected = i == sel;
+        g.setColour (selected ? deepRed.withAlpha (0.9f) : juce::Colours::black.withAlpha (0.35f));
+        g.fillRoundedRectangle (rr, 3.0f);
+        g.setColour (selected ? red : juce::Colours::white.withAlpha (0.12f));
+        g.drawRoundedRectangle (rr, 3.0f, 1.0f);
+        // bypass dot
+        g.setColour (x.on ? red : juce::Colours::black);
+        g.fillEllipse (rr.getX() + 9.0f, rr.getCentreY() - 5.0f, 10.0f, 10.0f);
+        g.setColour (x.on ? juce::Colour (0xffffb199) : dim);
+        g.drawEllipse (rr.getX() + 9.0f, rr.getCentreY() - 5.0f, 10.0f, 10.0f, 1.0f);
+        g.setColour (x.on ? juce::Colours::white : dim);
+        g.setFont (condensed (14.0f));
+        g.drawText (juce::String (i + 1) + "  " + kf::fxTypeInfo (x.type).name, (int) rr.getX() + 28, (int) rr.getY(), (int) rr.getWidth() - 120, (int) rr.getHeight(), juce::Justification::centredLeft);
+        g.setColour (dim);
+        g.setFont (mono (12.0f, true));
+        g.drawText (juce::String::charToString (0x25b2), (int) rr.getRight() - 78, (int) rr.getY(), 24, (int) rr.getHeight(), juce::Justification::centred);
+        g.drawText (juce::String::charToString (0x25bc), (int) rr.getRight() - 54, (int) rr.getY(), 24, (int) rr.getHeight(), juce::Justification::centred);
+        g.drawText (juce::String::charToString (0x00d7), (int) rr.getRight() - 28, (int) rr.getY(), 24, (int) rr.getHeight(), juce::Justification::centred);
+    }
+}
+
+void RackPanel::mouseDown (const juce::MouseEvent& e)
+{
+    const auto& r = rack();
+    for (int i = 0; i < r.count; ++i)
+    {
+        const auto rr = rowRect (i);
+        if (! rr.contains (e.getPosition())) continue;
+        const int dx = e.x - rr.getX(), w = rr.getWidth();
+        if (dx < 28) { edit ([i] (kf::Rack& k) { k.slots[(size_t) i].on = ! k.slots[(size_t) i].on; }); sel = i; }
+        else if (dx >= w - 78 && dx < w - 54) { edit ([i] (kf::Rack& k) { k.move (i, -1); }); sel = std::max (0, i - 1); }
+        else if (dx >= w - 54 && dx < w - 28) { edit ([i] (kf::Rack& k) { k.move (i, 1); }); sel = std::min (r.count - 1, i + 1); }
+        else if (dx >= w - 28) { edit ([i] (kf::Rack& k) { k.remove (i); }); sel = std::max (0, i - 1); }
+        else sel = i;
+        shownType = -2;   // force the page to rebuild
+        refresh();
+        return;
+    }
 }
 
 // ---------------------------------------------------------------- sampler ---
@@ -1093,7 +1324,8 @@ KickForgeEditor::KickForgeEditor (KickForgeProcessor& p)
     soundPage.addAndMakeVisible (wave);
     for (int i = 0; i < kf::kMaxSlots; ++i)
     {
-        rows[(size_t) i] = std::make_unique<kfui::SlotRow> (proc, i, openVaultFor, [this] (int slot) { sampler->setSlot (slot); showPage (1); });
+        rows[(size_t) i] = std::make_unique<kfui::SlotRow> (proc, i, openVaultFor, [this] (int slot) { sampler->setSlot (slot); showPage (1); },
+                                                  [this] (int slot) { rackBox.setSelectedId (slot + 2); showPage (2); });
         slotPanel.addAndMakeVisible (*rows[(size_t) i]);
     }
     slotPanel.setSize (kfui::rowW, kf::kMaxSlots * kfui::rowH);
@@ -1126,28 +1358,37 @@ KickForgeEditor::KickForgeEditor (KickForgeProcessor& p)
     sampler = std::make_unique<kfui::SamplerPanel> (proc, openVaultFor);
     samplerPage.addAndMakeVisible (*sampler);
 
-    // ---- fx page
+    // ---- fx page: rack selector (master chain / one rack per layer), then the chosen rack
+    fxPage.addAndMakeVisible (masterFx);
+    rackPanel = std::make_unique<kfui::RackPanel> (proc);
+    fxPage.addAndMakeVisible (*rackPanel);
+    rackBox.addItem ("Master chain", 1);
+    for (int i = 0; i < kf::kMaxSlots; ++i) rackBox.addItem ("Layer " + juce::String (i + 1), i + 2);
+    rackBox.setSelectedId (1, juce::dontSendNotification);
+    rackBox.onChange = [this] { showRack (rackBox.getSelectedId() - 1); };
+    fxPage.addAndMakeVisible (rackBox);
+    rackPanel->setVisible (false);                 // starts on the master chain
     for (int i = 0; i < (int) kf::DistMode::Count; ++i) distMode.addItem (kf::distModeName ((kf::DistMode) i), i + 1);
-    fxPage.addAndMakeVisible (distMode);
+    masterFx.addAndMakeVisible (distMode);
     distModeAtt = std::make_unique<kfui::ComboAtt> (proc.apvts, "distMode", distMode);
-    addKnob (distDrive, "DRIVE", "distDrive", fxPage);
-    addKnob (distMix, "MIX", "distMix", fxPage);
-    addKnob (eqLow, "LOW", "eq1Gain", fxPage);
-    addKnob (eqMid, "MID", "eq2Gain", fxPage);
-    addKnob (eqHigh, "HIGH", "eq3Gain", fxPage);
-    addKnob (trans, "TRANSIENT", "transAmt", fxPage);
-    addKnob (shaper, "SHAPER", "shaperAmt", fxPage);
-    addKnob (boost, "BASS", "boost", fxPage);
-    addKnob (clipDrive, "CLIP", "clipDrive", fxPage);
-    addKnob (ceiling, "CEILING", "ceiling", fxPage);
+    addKnob (distDrive, "DRIVE", "distDrive", masterFx);
+    addKnob (distMix, "MIX", "distMix", masterFx);
+    addKnob (eqLow, "LOW", "eq1Gain", masterFx);
+    addKnob (eqMid, "MID", "eq2Gain", masterFx);
+    addKnob (eqHigh, "HIGH", "eq3Gain", masterFx);
+    addKnob (trans, "TRANSIENT", "transAmt", masterFx);
+    addKnob (shaper, "SHAPER", "shaperAmt", masterFx);
+    addKnob (boost, "BASS", "boost", masterFx);
+    addKnob (clipDrive, "CLIP", "clipDrive", masterFx);
+    addKnob (ceiling, "CEILING", "ceiling", masterFx);
     distOn.setButtonText ("On");
     distOn.onClick = [this] { if (! refreshing) { const bool v = distOn.getToggleState(); proc.edit ([v] (kf::KickPatch& k) { k.fx.distOn = v; }); } };
-    fxPage.addAndMakeVisible (distOn);
+    masterFx.addAndMakeVisible (distOn);
     fxLock.setButtonText ("Lock FX chain through Randomize");
     fxLock.onClick = [this] { if (! refreshing) { const bool v = fxLock.getToggleState(); proc.edit ([v] (kf::KickPatch& k) { k.fx.lock = v; }); } };
-    fxPage.addAndMakeVisible (fxLock);
+    masterFx.addAndMakeVisible (fxLock);
     fxDice.onClick = [this] { proc.randomizeFxOnly(); };
-    fxPage.addAndMakeVisible (fxDice);
+    masterFx.addAndMakeVisible (fxDice);
 
     keyboard.setAvailableRange (36, 84);
     keyboard.setKeyWidth (22.0f);
@@ -1205,6 +1446,14 @@ void KickForgeEditor::showPage (int p)
     repaint();
 }
 
+void KickForgeEditor::showRack (int item)
+{
+    if (item > 0) rackPanel->setLayer (item - 1);
+    masterFx.setVisible (item == 0);
+    rackPanel->setVisible (item > 0);
+    repaint();
+}
+
 void KickForgeEditor::openOverlay (kfui::ManagerOverlay::Kind kind, int targetSlot)
 {
     closeOverlay();
@@ -1248,6 +1497,12 @@ void KickForgeEditor::refreshFromPatch()
     stretchCrunch.setToggleState (p.stretchCrunch, juce::dontSendNotification);
     for (int i = 0; i < kf::kMaxSlots; ++i) rows[(size_t) i]->refresh (p.slots[(size_t) i]);
     sampler->refresh();
+    rackPanel->refresh();
+    for (int i = 0; i < kf::kMaxSlots; ++i)
+    {
+        const int n = proc.getPatch().slots[(size_t) i].rack.count;
+        rackBox.changeItemText (i + 2, "Layer " + juce::String (i + 1) + (n > 0 ? "   (" + juce::String (n) + " FX)" : juce::String()));
+    }
     wave.setData (proc.getRendered(), p);
     presetName.setButtonText (proc.getCurrentPresetName());
     if (auto r = proc.getRendered())
@@ -1327,9 +1582,9 @@ void KickForgeEditor::paint (juce::Graphics& g)
         auto col = [&] (const char* t, int w) { g.drawText (t, x, y, w, slotsHeaderArea.getHeight(), juce::Justification::centred); x += w + kfui::gap; };
         col ("", kfui::wActive); col ("PART", kfui::wRole); col ("VOLUME", kfui::wVol); col ("PITCH", kfui::wPitch);
         col ("STRETCH", kfui::wStretch); col ("FADE IN", kfui::wFin); col ("FADE OUT", kfui::wFout); col ("CURVE", kfui::wCurve);
-        col ("SOURCE", kfui::wSrc); col ("", kfui::wBtn); col ("L", kfui::wBtn); col ("M", kfui::wBtn); col ("S", kfui::wBtn);
+        col ("SOURCE", kfui::wSrc); col ("FX", kfui::wFx); col ("", kfui::wBtn); col ("L", kfui::wBtn); col ("M", kfui::wBtn); col ("S", kfui::wBtn);
     }
-    else if (page == 2)
+    else if (page == 2 && rackBox.getSelectedId() == 1)
     {
         paintCard (g, cardDist.toFloat(), "Distortion");
         paintCard (g, cardEq.toFloat(), "EQ");
@@ -1425,18 +1680,22 @@ void KickForgeEditor::resized()
         sampler->setBounds (0, 0, W, H);
     }
 
-    // ---- fx page: cards in editor space for painting, controls in page space
+    // ---- fx page: selector on top; master cards in editor space for painting, controls in masterFx space
     {
+        const auto fxArea = area.withTrimmedTop (36);
+        rackBox.setBounds (0, 0, 220, 28);
+        masterFx.setBounds (0, 36, W, H - 36);
+        rackPanel->setBounds (0, 36, W, H - 36);
         const int gx = 12, cwL = 540, cwR = W - cwL - gx, rh1 = 190, rh2 = 190;
-        cardDist = juce::Rectangle<int> (area.getX(), area.getY(), cwL, rh1);
-        cardEq = juce::Rectangle<int> (area.getX() + cwL + gx, area.getY(), cwR, rh1);
-        cardDyn = juce::Rectangle<int> (area.getX(), area.getY() + rh1 + 10, cwL, rh2);
-        cardFin = juce::Rectangle<int> (area.getX() + cwL + gx, area.getY() + rh1 + 10, cwR, rh2);
-        cardChain = juce::Rectangle<int> (area.getX(), area.getY() + rh1 + rh2 + 20, W, 70);
+        cardDist = juce::Rectangle<int> (fxArea.getX(), fxArea.getY(), cwL, rh1);
+        cardEq = juce::Rectangle<int> (fxArea.getX() + cwL + gx, fxArea.getY(), cwR, rh1);
+        cardDyn = juce::Rectangle<int> (fxArea.getX(), fxArea.getY() + rh1 + 10, cwL, rh2);
+        cardFin = juce::Rectangle<int> (fxArea.getX() + cwL + gx, fxArea.getY() + rh1 + 10, cwR, rh2);
+        cardChain = juce::Rectangle<int> (fxArea.getX(), fxArea.getY() + rh1 + rh2 + 20, W, 70);
 
-        auto local = [&] (juce::Rectangle<int> c) { return c.translated (-area.getX(), -area.getY()).reduced (14, 34); };
+        auto local = [&] (juce::Rectangle<int> c) { return c.translated (-fxArea.getX(), -fxArea.getY()).reduced (14, 34); };
         auto d = local (cardDist);
-        distOn.setBounds (cardDist.translated (-area.getX(), -area.getY()).getRight() - 70, cardDist.getY() - area.getY() + 6, 56, 20);
+        distOn.setBounds (cardDist.translated (-fxArea.getX(), -fxArea.getY()).getRight() - 70, cardDist.getY() - fxArea.getY() + 6, 56, 20);
         distMode.setBounds (d.removeFromLeft (170).removeFromTop (28));
         d.removeFromLeft (10);
         place (distDrive, d.removeFromLeft (110)); place (distMix, d.removeFromLeft (110));
@@ -1448,7 +1707,7 @@ void KickForgeEditor::resized()
         auto f = local (cardFin);
         const int fw = f.getWidth() / 3;
         place (boost, f.removeFromLeft (fw)); place (clipDrive, f.removeFromLeft (fw)); place (ceiling, f);
-        auto ch = local (cardChain).withHeight (28).withY (cardChain.getY() - area.getY() + 32);
+        auto ch = local (cardChain).withHeight (28).withY (cardChain.getY() - fxArea.getY() + 32);
         fxLock.setBounds (ch.removeFromLeft (300));
         fxDice.setBounds (ch.removeFromLeft (160));
     }

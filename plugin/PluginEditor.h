@@ -35,9 +35,9 @@ void paintCard (juce::Graphics&, juce::Rectangle<float>, const juce::String& tit
 } // namespace theme
 
 constexpr int rowH = 34, gap = 4;
-constexpr int wActive = 26, wRole = 92, wVol = 92, wPitch = 92, wStretch = 92, wFin = 72, wFout = 72,
-              wCurve = 82, wBtn = 26, wSrc = 74;
-constexpr int rowW = wActive + wRole + wVol + wPitch + wStretch + wFin + wFout + wCurve + wSrc + wBtn * 4 + gap * 12;
+constexpr int wActive = 26, wRole = 84, wVol = 84, wPitch = 84, wStretch = 84, wFin = 72, wFout = 72,
+              wCurve = 82, wBtn = 26, wSrc = 74, wFx = 34;
+constexpr int rowW = wActive + wRole + wVol + wPitch + wStretch + wFin + wFout + wCurve + wSrc + wFx + wBtn * 4 + gap * 13;
 
 juce::Colour roleColour (kf::Role r);
 
@@ -82,7 +82,8 @@ private:
 class SlotRow : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    SlotRow (KickForgeProcessor&, int index, std::function<void (int)> openVault, std::function<void (int)> openSampler);
+    SlotRow (KickForgeProcessor&, int index, std::function<void (int)> openVault, std::function<void (int)> openSampler,
+            std::function<void (int)> openRack);
     void refresh (const kf::SlotParams&);
     void resized() override;
     bool isInterestedInFileDrag (const juce::StringArray&) override;
@@ -95,11 +96,11 @@ private:
     void addBar (juce::Slider&, double lo, double hi, double step, const juce::String& suffix, double mid = 0.0);
     KickForgeProcessor& proc;
     int idx;
-    std::function<void (int)> openVault, openSampler;
+    std::function<void (int)> openVault, openSampler, openRack;
     juce::ToggleButton active;
     juce::ComboBox role, curve, source;
     juce::Slider vol, pitch, stretch, fin, fout;
-    juce::TextButton dice { "R" }, lock { "L" }, mute { "M" }, solo { "S" };
+    juce::TextButton fx { "FX" }, dice { "R" }, lock { "L" }, mute { "M" }, solo { "S" };
     bool updating = false, dropHover = false;
 };
 
@@ -147,6 +148,37 @@ private:
     juce::Rectangle<int> zone, clearRect;
     int dragMarker = 0;
     bool dropHover = false, updating = false, moved = false;
+};
+
+// FX page for one layer: the list of its effects (like the njohrr rack) and the page of the selected effect
+class RackPanel : public juce::Component
+{
+public:
+    explicit RackPanel (KickForgeProcessor&);
+    void setLayer (int slot) { layer = juce::jlimit (0, kf::kMaxSlots - 1, slot); sel = 0; refresh(); }
+    int getLayer() const { return layer; }
+    void refresh();
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+private:
+    struct Knob { juce::Slider s; juce::Label l; };
+    const kf::Rack& rack() const { return proc.getPatch().slots[(size_t) layer].rack; }
+    juce::Rectangle<int> rowRect (int i) const;
+    void addKnob (Knob&, std::function<void (kf::FxSlot&, float)> set, double lo, double hi, double step);
+    void showAddMenu();
+    void edit (std::function<void (kf::Rack&)> fn, bool undoable = true);
+
+    KickForgeProcessor& proc;
+    int layer = 0, sel = 0;
+    int shownType = -1;
+    bool updating = false;
+    juce::Rectangle<int> listCard, pageCard;
+    juce::TextButton addBtn { "+ ADD FX" }, diceBtn { "RANDOMIZE FX" }, clearBtn { "CLEAR" };
+    juce::ComboBox modeBox;
+    std::array<Knob, kf::kFxParams> knobs;
+    Knob mixKnob, trimKnob;
 };
 
 class DragSource : public juce::Component
@@ -238,6 +270,7 @@ public:
 
     // used by the screenshot test
     void showPageForTest (int pg) { showPage (pg); }
+    void showRackForTest (int item) { rackBox.setSelectedId (item + 1, juce::sendNotificationSync); }
     void openOverlayForTest (int kind) { openOverlay (kind == 0 ? kfui::ManagerOverlay::Bank : kfui::ManagerOverlay::Vault, -1); }
 
 private:
@@ -251,6 +284,7 @@ private:
     void timerCallback() override;
     void refreshFromPatch();
     void showPage (int page);
+    void showRack (int item);                     // 0 = master chain, 1.. = layer
     void addKnob (Knob&, const juce::String& name, const juce::String& paramId, juce::Component& parent);
     void addToggle (juce::ToggleButton&, std::unique_ptr<kfui::ButtonAtt>&, const juce::String& text,
                     const juce::String& paramId, juce::Component& parent);
@@ -298,6 +332,9 @@ private:
     std::unique_ptr<kfui::SamplerPanel> sampler;
 
     // fx page
+    juce::ComboBox rackBox;                       // Master / Layer n
+    std::unique_ptr<kfui::RackPanel> rackPanel;
+    juce::Component masterFx;                     // the master chain controls below
     juce::ComboBox distMode;
     std::unique_ptr<kfui::ComboAtt> distModeAtt;
     Knob distDrive, distMix, eqLow, eqMid, eqHigh, trans, shaper, boost, clipDrive, ceiling;

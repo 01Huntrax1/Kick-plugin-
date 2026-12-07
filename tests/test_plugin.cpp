@@ -58,10 +58,19 @@ int main (int argc, char** argv)
         ed->showPageForTest (0); shot ("sound");
         ed->showPageForTest (1); shot ("sampler");
         ed->showPageForTest (2); shot ("fx");
+        p.edit ([] (kf::KickPatch& k)
+        {
+            auto& r = k.slots[0].rack;
+            r.add (kf::FxType::Distortion); r.add (kf::FxType::Filter); r.add (kf::FxType::Compressor);
+            r.slots[1].on = false; r.slots[0].mode = 2;
+        });
+        ed->showRackForTest (1); shot ("layerfx");
+        ed->showRackForTest (0);
         ed->showPageForTest (0);
         ed->openOverlayForTest (0); shot ("bank");
         ed->openOverlayForTest (1); shot ("vault");
         base = nullptr;
+        p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); });
         // clean up what the demo created
         p.deletePreset ("Demo preset.njopreset");
         for (auto& r : p.listVault()) if (r.fname.startsWith ("Demo Kick")) p.deleteVaultFile (r.id);
@@ -188,6 +197,18 @@ int main (int argc, char** argv)
             p.clearSlot (1);
             CHECK (! p.getPatch().slots[1].isSample && p.getPatch().slots[1].sampleName.empty(), "clear unloads the sample");
             CHECK (! p.setSlotSource (1, true), "no sample to switch to");
+        }
+        {   // layer FX: edit, undo, state round trip
+            const auto plain = p.getRendered()->kick;
+            p.edit ([] (kf::KickPatch& k) { k.slots[0].rack.add (kf::FxType::Distortion); k.slots[0].rack.slots[0].p[0] = 0.9f; });
+            CHECK (p.getRendered()->kick != plain, "layer fx changes the kick");
+            juce::MemoryBlock fxState;
+            p.getStateInformation (fxState);
+            p.undo();
+            CHECK (p.getPatch().slots[0].rack.count == 0 && p.getRendered()->kick == plain, "undo removes the layer fx");
+            p.setStateInformation (fxState.getData(), (int) fxState.getSize());
+            CHECK (p.getPatch().slots[0].rack.count == 1 && p.getPatch().slots[0].rack.slots[0].type == kf::FxType::Distortion, "layer fx survive the state round trip");
+            p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); });
         }
         const auto untrimmed = p.getRendered()->kick;
         p.edit ([] (kf::KickPatch& k) { k.slots[6].sampleStart = 0.3f; k.slots[6].sampleEnd = 0.6f; });

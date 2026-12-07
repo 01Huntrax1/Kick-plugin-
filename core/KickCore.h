@@ -42,6 +42,47 @@ struct SampleData
     int rate = 44100;
 };
 
+// ------------------------------------------------------------- layer FX ---
+// Every layer owns a small rack of effects (processed in order, before the layer is levelled).
+constexpr int kRackSlots = 8;
+constexpr int kFxParams = 6;
+enum class FxType : int { Distortion = 0, BitCrush, Filter, Eq, Transient, Compressor, Comb, Clipper, Count };
+
+struct FxTypeInfo
+{
+    const char* name;
+    const char* category;
+    int numParams;
+    const char* paramNames[kFxParams];
+    int numModes;
+    const char* modeNames[6];
+};
+const FxTypeInfo& fxTypeInfo (FxType t);
+std::string fxParamText (FxType t, int mode, int param, float normalised);   // e.g. "12.0 dB"
+
+struct FxSlot
+{
+    FxType type = FxType::Distortion;
+    bool on = true;
+    int mode = 0;
+    std::array<float, kFxParams> p { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };   // all 0..1
+    float mix = 1.0f;       // 0..1 dry/wet
+    float trimDb = 0.0f;    // -24..+12 on the wet signal
+};
+FxSlot makeFxSlot (FxType t);
+
+struct Rack
+{
+    std::array<FxSlot, kRackSlots> slots;
+    int count = 0;          // slots[0..count) are in use
+    bool add (FxType t) { if (count >= kRackSlots) return false; slots[(size_t) count++] = makeFxSlot (t); return true; }
+    void remove (int i);
+    void move (int i, int delta);
+};
+// Processes a buffer in place through the rack.
+void processRack (const Rack& rack, std::vector<float>& buf, double sampleRate);
+void randomizeRack (Rack& rack, uint32_t seed);
+
 struct SlotParams
 {
     bool active = false;
@@ -55,6 +96,8 @@ struct SlotParams
     std::shared_ptr<const SampleData> sample;
     float sampleStart = 0.0f;   // trim markers, fractions of the file (0..1)
     float sampleEnd = 1.0f;
+
+    Rack rack;                  // this layer's effects
 
     // Synthesis shape (set by the randomizer / styles)
     float f0 = 220.0f;          // start frequency (Hz)

@@ -14,7 +14,8 @@ You roll a kick, lock the parts you like, tweak each layer, tighten the low end 
 - **Styles:** Climax, Rawstyle, Reverse Bass, Zaag, Uptempo, Gabber, Psy, Techno, Metal and **Free Build** (no rules, any role in any slot). Each opens on its own starting preset and BPM.
 - **CHAOS:** adds random pitch, stretch and FX variations on top of a roll. It never touches locked parts.
 - **Align / Phase align:** Align removes the gap between the punch and the crunch/rumble layers (Gentle / Normal / Tight). Phase align flips polarity and nudges parts by up to a few ms to maximise low-end summing. Parts moved by hand are never touched. *Stretch crunch* refills a beat that would otherwise empty early.
-- **FX rack:** distortion (soft, hard, wavefold, rectify, asymmetric, crush), 4-band EQ, kick shaper (one-beat envelope), transient shaper, finalizer (bass boost + clipper with ceiling). Lock keeps the chain through rolls.
+- **Layer FX:** every layer has its own rack of up to 8 effects (Distortion, Bit Crush, Filter with sweep, EQ, Transient, Compressor, Comb, Clipper), each with mode, six knobs, Mix and Trim. Open it with the FX button in the layer row or the rack selector on the FX tab. Add, bypass, reorder and remove like in njohrr's rack list. Randomize leaves layer racks alone; RANDOMIZE FX on the rack page rolls a new one.
+- **Master FX:** distortion (soft, hard, wavefold, rectify, asymmetric, crush), 4-band EQ, kick shaper (one-beat envelope), transient shaper, finalizer (bass boost + clipper with ceiling). Lock keeps the chain through rolls.
 - **Output:** auto gain to the clipper ceiling, output gain, cut at one beat or let it ring out.
 - **Export:** drag the kick as a 24-bit WAV straight into your DAW, "Export WAV", or "Export parts" (one WAV per layer, pre-FX).
 - **Playback:** BPM manual or follow the host, Key Track (the played note repitches the kick, root note adjustable), on-screen keyboard.
