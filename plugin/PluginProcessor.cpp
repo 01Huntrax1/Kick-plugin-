@@ -242,6 +242,56 @@ void CetanuProcessor::notifyChanged()
     if (onPatchChanged) onPatchChanged();
 }
 
+// ------------------------------------------------------------ synth sounds ---
+std::vector<juce::String> CetanuProcessor::listUserSynthSounds() const
+{
+    std::vector<juce::String> out;
+    for (auto& f : getSynthFolder().findChildFiles (juce::File::findFiles, false, "*.njosynth")) out.push_back (f.getFileNameWithoutExtension());
+    std::sort (out.begin(), out.end(), [] (const juce::String& a, const juce::String& b) { return a.compareNatural (b) < 0; });
+    return out;
+}
+
+bool CetanuProcessor::saveUserSynthSound (const juce::String& name, int slot)
+{
+    if (slot < 0 || slot >= kf::kMaxSlots) return false;
+    const auto safe = njo::mgr::safeFile (name.trim());
+    if (safe.isEmpty() || ! getSynthFolder().createDirectory()) return false;
+    kf::KickPatch tmp;
+    tmp.slots[0] = patch.slots[(size_t) slot];
+    tmp.slots[0].active = true;
+    tmp.slots[0].isSample = false; tmp.slots[0].sample.reset(); tmp.slots[0].sampleName.clear();
+    tmp.slots[0].rack = kf::Rack(); tmp.slots[0].ampMseg = kf::Mseg(); tmp.slots[0].pitchMseg = kf::Mseg();
+    return getSynthFolder().getChildFile (safe + ".njosynth").replaceWithText (juce::String (kf::serializePatch (tmp)));
+}
+
+bool CetanuProcessor::loadUserSynthSound (const juce::String& name, kf::SlotParams& out) const
+{
+    const auto f = getSynthFolder().getChildFile (name + ".njosynth");
+    if (! f.existsAsFile()) return false;
+    kf::KickPatch tmp;
+    if (! kf::deserializePatch (f.loadFileAsString().toStdString(), tmp)) return false;
+    out = tmp.slots[0];
+    return true;
+}
+
+bool CetanuProcessor::deleteUserSynthSound (const juce::String& name)
+{
+    return getSynthFolder().getChildFile (name + ".njosynth").deleteFile();
+}
+
+void CetanuProcessor::applySynthSound (int slot, const kf::SlotParams& snd)
+{
+    if (slot < 0 || slot >= kf::kMaxSlots) return;
+    edit ([slot, snd] (kf::KickPatch& p)
+    {
+        auto& s = p.slots[(size_t) slot];
+        s.active = true; s.isSample = false;
+        s.role = snd.role; s.seed = snd.seed;
+        s.f0 = snd.f0; s.f1 = snd.f1; s.sweepMs = snd.sweepMs; s.attackMs = snd.attackMs; s.decayMs = snd.decayMs;
+        s.drive = snd.drive; s.noise = snd.noise; s.noiseColor = snd.noiseColor; s.harmonic = snd.harmonic; s.startPhase = snd.startPhase;
+    });
+}
+
 // ---------------------------------------------------------------- folders ---
 juce::File CetanuProcessor::getRoot() const
 {

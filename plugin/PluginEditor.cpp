@@ -862,6 +862,247 @@ void MsegEditor::mouseDoubleClick (const juce::MouseEvent& e)
     if (d >= 0) edit ([d] (kf::Mseg& m) { m.n[(size_t) d].curve = 0.0f; }, true);
 }
 
+// ------------------------------------------------------------------ synth ---
+SynthPanel::SynthPanel (CetanuProcessor& p) : proc (p)
+{
+    catBox.addItem ("All sounds", 1);
+    for (int i = 0; i < (int) kf::Role::Count; ++i) catBox.addItem (kf::roleName ((kf::Role) i), i + 2);
+    catBox.addItem ("User", (int) kf::Role::Count + 2);
+    catBox.setSelectedId (1, juce::dontSendNotification);
+    catBox.onChange = [this] { rebuild(); };
+    addAndMakeVisible (catBox);
+    search.setTextToShowWhenEmpty ("search...", theme::dim);
+    search.onTextChange = [this] { rebuild(); };
+    addAndMakeVisible (search);
+
+    list.setModel (this);
+    list.setRowHeight (24);
+    list.setColour (juce::ListBox::backgroundColourId, juce::Colours::black.withAlpha (0.35f));
+    addAndMakeVisible (list);
+
+    autoPlay.setButtonText ("Play on click");
+    autoPlay.setToggleState (true, juce::dontSendNotification);
+    addAndMakeVisible (autoPlay);
+    for (auto* b : { &saveBtn, &deleteBtn, &rollBtn }) addAndMakeVisible (*b);
+    rollBtn.setTooltip ("A new random synth sound for this layer (keeps its level and effects)");
+    rollBtn.onClick = [this] { proc.randomizeSlot (slot); audition(); };
+    saveBtn.setTooltip ("Keep the synth settings of this layer as one of your sounds");
+    saveBtn.onClick = [this]
+    {
+        prompt = std::make_unique<juce::AlertWindow> ("Save synth sound", "Name of the sound", juce::MessageBoxIconType::NoIcon);
+        prompt->addTextEditor ("n", "My sound");
+        prompt->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        prompt->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        prompt->enterModalState (true, juce::ModalCallbackFunction::create ([this] (int r)
+        {
+            if (r == 1 && prompt != nullptr)
+            {
+                const auto n = prompt->getTextEditorContents ("n").trim();
+                if (n.isNotEmpty() && proc.saveUserSynthSound (n, slot)) { catBox.setSelectedId ((int) kf::Role::Count + 2, juce::dontSendNotification); rebuild(); }
+            }
+            prompt.reset();
+        }), false);
+    };
+    deleteBtn.setTooltip ("Delete the selected sound of yours (factory sounds stay)");
+    deleteBtn.onClick = [this]
+    {
+        const int r = list.getSelectedRow();
+        if (r < 0 || r >= (int) view.size() || ! items[(size_t) view[(size_t) r]].user) return;
+        proc.deleteUserSynthSound (items[(size_t) view[(size_t) r]].name);
+        rebuild();
+    };
+
+    for (int i = 0; i < kf::kMaxSlots; ++i) layerBox.addItem ("Layer " + juce::String (i + 1), i + 1);
+    layerBox.setSelectedId (1, juce::dontSendNotification);
+    layerBox.onChange = [this] { slot = layerBox.getSelectedId() - 1; refresh(); };
+    addAndMakeVisible (layerBox);
+    sourceBox.addItem ("Synth", 1);
+    sourceBox.addItem ("Sample", 2);
+    sourceBox.onChange = [this]
+    {
+        if (updating) return;
+        proc.setSlotSource (slot, sourceBox.getSelectedId() == 2);
+        refresh();
+    };
+    addAndMakeVisible (sourceBox);
+
+    addKnob (knobs[0], "START FREQ", 20.0, 2000.0, 0.1, " Hz", [] (kf::SlotParams& s, float v) { s.f0 = v; }, 220.0);
+    addKnob (knobs[1], "END FREQ", 20.0, 400.0, 0.1, " Hz", [] (kf::SlotParams& s, float v) { s.f1 = v; }, 55.0);
+    addKnob (knobs[2], "SWEEP", 0.5, 400.0, 0.1, " ms", [] (kf::SlotParams& s, float v) { s.sweepMs = v; }, 40.0);
+    addKnob (knobs[3], "ATTACK", 0.05, 60.0, 0.05, " ms", [] (kf::SlotParams& s, float v) { s.attackMs = v; }, 2.0);
+    addKnob (knobs[4], "DECAY", 5.0, 1500.0, 1.0, " ms", [] (kf::SlotParams& s, float v) { s.decayMs = v; }, 200.0);
+    addKnob (knobs[5], "DRIVE", 1.0, 12.0, 0.01, "", [] (kf::SlotParams& s, float v) { s.drive = v; }, 3.0);
+    addKnob (knobs[6], "NOISE", 0.0, 1.0, 0.001, "", [] (kf::SlotParams& s, float v) { s.noise = v; });
+    addKnob (knobs[7], "NOISE COLOR", 0.0, 1.0, 0.001, "", [] (kf::SlotParams& s, float v) { s.noiseColor = v; });
+    addKnob (knobs[8], "HARMONIC", 0.0, 1.0, 0.001, "", [] (kf::SlotParams& s, float v) { s.harmonic = v; });
+    addKnob (knobs[9], "START PHASE", 0.0, 1.0, 0.001, "", [] (kf::SlotParams& s, float v) { s.startPhase = v; });
+    rebuild();
+}
+
+SynthPanel::~SynthPanel()
+{
+    if (isTimerRunning()) proc.keyboardState.noteOff (1, previewNote, 0.0f);
+}
+
+void SynthPanel::addKnob (Knob& k, const juce::String& name, double lo, double hi, double step, const juce::String& suffix,
+                          std::function<void (kf::SlotParams&, float)> set, double mid)
+{
+    k.s.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+    k.s.setRange (lo, hi, step);
+    if (mid > 0.0) k.s.setSkewFactorFromMidPoint (mid);
+    k.s.setTextValueSuffix (suffix);
+    k.s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 78, 14);
+    k.s.onDragStart = [this] { proc.checkpoint(); };
+    k.s.onValueChange = [this, &k, set]
+    {
+        if (updating) return;
+        const float v = (float) k.s.getValue();
+        proc.edit ([this, set, v] (kf::KickPatch& p) { set (p.slots[(size_t) slot], v); }, false);
+    };
+    k.l.setText (name, juce::dontSendNotification);
+    k.l.setJustificationType (juce::Justification::centred);
+    k.l.setFont (theme::condensed (11.0f));
+    k.l.setColour (juce::Label::textColourId, theme::dim);
+    addAndMakeVisible (k.s);
+    addAndMakeVisible (k.l);
+}
+
+void SynthPanel::rebuild()
+{
+    items.clear();
+    const auto& fs = kf::factorySynthSounds();
+    for (size_t i = 0; i < fs.size(); ++i) items.push_back ({ juce::String (fs[i].category), juce::String (fs[i].name), false, (int) i });
+    for (auto& n : proc.listUserSynthSounds()) items.push_back ({ "User", n, true, -1 });
+
+    const int cat = catBox.getSelectedId();
+    const auto q = search.getText().trim().toLowerCase();
+    juce::String want;
+    if (cat >= 2 && cat < (int) kf::Role::Count + 2) want = kf::roleName ((kf::Role) (cat - 2));
+    else if (cat == (int) kf::Role::Count + 2) want = "User";
+    view.clear();
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        if (want.isNotEmpty() && items[i].category != want) continue;
+        if (q.isNotEmpty() && ! (items[i].name.toLowerCase().contains (q) || items[i].category.toLowerCase().contains (q))) continue;
+        view.push_back ((int) i);
+    }
+    list.deselectAllRows();
+    list.updateContent();
+    list.repaint();
+}
+
+void SynthPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool isSelected)
+{
+    using namespace theme;
+    if (row < 0 || row >= (int) view.size()) return;
+    const auto& it = items[(size_t) view[(size_t) row]];
+    if (isSelected)
+    {
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffa3140c), 0, 0, juce::Colour (0xff5a0b07), 0, (float) h, false));
+        g.fillRect (0, 0, w, h);
+    }
+    g.setColour (isSelected ? juce::Colours::white : ink);
+    g.setFont (condensed (14.0f));
+    g.drawText ((it.user ? juce::String::charToString (0x2605) + " " : juce::String ("  ")) + it.name, 8, 0, w - 110, h, juce::Justification::centredLeft);
+    g.setColour (isSelected ? juce::Colours::white.withAlpha (0.8f) : orange);
+    g.setFont (mono (10.0f));
+    g.drawText (it.category.toUpperCase(), w - 100, 0, 92, h, juce::Justification::centredRight);
+}
+
+void SynthPanel::audition()
+{
+    if (! autoPlay.getToggleState()) return;
+    previewNote = (int) proc.apvts.getRawParameterValue ("root")->load();
+    if (isTimerRunning()) proc.keyboardState.noteOff (1, previewNote, 0.0f);
+    proc.keyboardState.noteOn (1, previewNote, 1.0f);
+    startTimer (700);
+}
+
+void SynthPanel::selectedRowsChanged (int row)
+{
+    if (row < 0 || row >= (int) view.size()) return;
+    const auto& it = items[(size_t) view[(size_t) row]];
+    if (it.user)
+    {
+        kf::SlotParams sp;
+        if (proc.loadUserSynthSound (it.name, sp)) proc.applySynthSound (slot, sp);
+    }
+    else proc.applySynthSound (slot, kf::factorySynthSounds()[(size_t) it.factoryIndex].params);
+    audition();
+}
+
+void SynthPanel::refresh()
+{
+    const juce::ScopedValueSetter<bool> guard (updating, true);
+    const auto& s = proc.getPatch().slots[(size_t) slot];
+    layerBox.setSelectedId (slot + 1, juce::dontSendNotification);
+    sourceBox.setSelectedId (s.isSample ? 2 : 1, juce::dontSendNotification);
+    const float a = s.isSample ? 0.4f : 1.0f;   // a sample layer does not use these
+    const float vals[10] = { s.f0, s.f1, s.sweepMs, s.attackMs, s.decayMs, s.drive, s.noise, s.noiseColor, s.harmonic, s.startPhase };
+    for (size_t i = 0; i < knobs.size(); ++i)
+    {
+        knobs[i].s.setValue (vals[i], juce::dontSendNotification);
+        knobs[i].s.setAlpha (a); knobs[i].l.setAlpha (a);
+    }
+    repaint();
+}
+
+void SynthPanel::resized()
+{
+    auto b = getLocalBounds();
+    listCard = b.removeFromLeft (380);
+    b.removeFromLeft (12);
+    editCard = b;
+
+    auto l = listCard.reduced (12);
+    l.removeFromTop (28);
+    auto bar = l.removeFromTop (26);
+    catBox.setBounds (bar.removeFromLeft (130)); bar.removeFromLeft (6);
+    search.setBounds (bar);
+    l.removeFromTop (6);
+    auto bottom = l.removeFromBottom (58);
+    autoPlay.setBounds (bottom.removeFromTop (22));
+    bottom.removeFromTop (4);
+    saveBtn.setBounds (bottom.removeFromLeft (130)); bottom.removeFromLeft (4);
+    deleteBtn.setBounds (bottom.removeFromLeft (70)); bottom.removeFromLeft (4);
+    rollBtn.setBounds (bottom);
+    l.removeFromBottom (6);
+    list.setBounds (l);
+
+    auto e = editCard.reduced (14);
+    auto hdr = e.removeFromTop (28);
+    sourceBox.setBounds (hdr.removeFromRight (110)); hdr.removeFromRight (8);
+    layerBox.setBounds (hdr.removeFromRight (110));
+    e.removeFromTop (24);
+    for (int row = 0; row < 2; ++row)
+    {
+        auto r = e.removeFromTop (150);
+        const int kw = r.getWidth() / 5;
+        for (int i = 0; i < 5; ++i)
+        {
+            auto cell = r.removeFromLeft (kw);
+            auto& k = knobs[(size_t) (row * 5 + i)];
+            k.l.setBounds (cell.removeFromTop (14));
+            k.s.setBounds (cell);
+        }
+        e.removeFromTop (12);
+    }
+}
+
+void SynthPanel::paint (juce::Graphics& g)
+{
+    using namespace theme;
+    paintCard (g, listCard.toFloat(), "Synth sounds");
+    const auto& s = proc.getPatch().slots[(size_t) slot];
+    paintCard (g, editCard.toFloat(), "Layer " + juce::String (slot + 1) + " synth  -  " + juce::String (kf::roleName (s.role)));
+    if (s.isSample)
+    {
+        g.setColour (orange);
+        g.setFont (condensed (13.0f).withExtraKerningFactor (0.06f));
+        g.drawText ("THIS LAYER PLAYS A SAMPLE - PICK A SOUND OR TURN A KNOB TO USE THE SYNTH AGAIN", editCard.withTrimmedTop (editCard.getHeight() - 36), juce::Justification::centred);
+    }
+}
+
 // ---------------------------------------------------------------- sampler ---
 SamplerPanel::SamplerPanel (CetanuProcessor& p, std::function<void (int)> ov)
     : proc (p), openVault (std::move (ov)), mseg (p)
@@ -1732,12 +1973,13 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     auto openVaultFor = [this] (int slot) { openOverlay (kfui::ManagerOverlay::Vault, slot); };
 
     // header
-    static const char* tabNames[3] = { "SOUND", "SAMPLE", "FX" };
-    for (int i = 0; i < 3; ++i)
+    static const char* tabNames[4] = { "SOUND", "SYNTH", "SAMPLE", "FX" };
+    static const int tabPage[4] = { 0, 3, 1, 2 };   // page index behind each tab
+    for (int i = 0; i < 4; ++i)
     {
         tabs[i].setButtonText (tabNames[i]);
         tabs[i].setClickingTogglesState (false);
-        tabs[i].onClick = [this, i] { showPage (i); };
+        tabs[i].onClick = [this, i] { showPage (tabPage[i]); };
         addAndMakeVisible (tabs[i]);
     }
     prevBtn.onClick = [this] { proc.stepPreset (-1); };
@@ -1786,7 +2028,7 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     infoLabel.setColour (juce::Label::textColourId, theme::red);
     addAndMakeVisible (infoLabel);
 
-    for (auto* pg : { &soundPage, &samplerPage, &fxPage }) addAndMakeVisible (*pg);
+    for (auto* pg : { &soundPage, &samplerPage, &fxPage, &synthPage }) addAndMakeVisible (*pg);
 
     // ---- sound page
     soundPage.addAndMakeVisible (wave);
@@ -1825,6 +2067,10 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     // ---- sampler page
     sampler = std::make_unique<kfui::SamplerPanel> (proc, openVaultFor);
     samplerPage.addAndMakeVisible (*sampler);
+
+    // ---- synth page
+    synthPanel = std::make_unique<kfui::SynthPanel> (proc);
+    synthPage.addAndMakeVisible (*synthPanel);
 
     // ---- fx page: rack selector (master chain / one rack per layer), then the chosen rack
     fxPage.addAndMakeVisible (masterFx);
@@ -1910,7 +2156,10 @@ void CetanuEditor::showPage (int p)
     soundPage.setVisible (p == 0);
     samplerPage.setVisible (p == 1);
     fxPage.setVisible (p == 2);
-    for (int i = 0; i < 3; ++i) tabs[i].setToggleState (i == p, juce::dontSendNotification);
+    synthPage.setVisible (p == 3);
+    static const int tabPage[4] = { 0, 3, 1, 2 };
+    for (int i = 0; i < 4; ++i) tabs[i].setToggleState (tabPage[i] == p, juce::dontSendNotification);
+    if (p == 3) synthPanel->refresh();
     repaint();
 }
 
@@ -1965,6 +2214,7 @@ void CetanuEditor::refreshFromPatch()
     stretchCrunch.setToggleState (p.stretchCrunch, juce::dontSendNotification);
     for (int i = 0; i < kf::kMaxSlots; ++i) rows[(size_t) i]->refresh (p.slots[(size_t) i]);
     sampler->refresh();
+    synthPanel->refresh();
     rackPanel->refresh();
     for (int i = 0; i < kf::kMaxSlots; ++i)
     {
@@ -2114,7 +2364,7 @@ void CetanuEditor::resized()
     keyboard.setBounds (bottom);
     area.removeFromBottom (6);
 
-    for (auto* pg : { &soundPage, &samplerPage, &fxPage }) pg->setBounds (area);
+    for (auto* pg : { &soundPage, &samplerPage, &fxPage, &synthPage }) pg->setBounds (area);
     const int W = area.getWidth(), H = area.getHeight();
 
     // ---- sound page (coordinates are page-local; cards are painted in editor space, so remember their global rects)
@@ -2146,6 +2396,7 @@ void CetanuEditor::resized()
     // ---- sampler page
     {
         sampler->setBounds (0, 0, W, H);
+    synthPanel->setBounds (0, 0, W, H);
     }
 
     // ---- fx page: selector on top; master cards in editor space for painting, controls in masterFx space

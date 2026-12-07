@@ -58,6 +58,7 @@ struct Mseg
     void sort();                                    // keeps the nodes in time order
 };
 
+// Factory synth sounds: the layers of the style patches, sorted by role (Punch, Crunch, Rumble, Transient, Tail)
 // ------------------------------------------------------------- layer FX ---
 // Every layer owns a small rack of effects (processed in order, before the layer is levelled).
 constexpr int kRackSlots = 8;
@@ -142,6 +143,9 @@ struct SlotParams
     float offsetMs = 0.0f;      // timing offset (set by align or by hand)
     bool manualOffset = false;  // user-moved parts are never touched by align
 };
+
+struct SynthSound { std::string category, name; SlotParams params; };
+const std::vector<SynthSound>& factorySynthSounds();   // built once, deterministic
 
 // -------------------------------------------------------------------- FX ---
 enum class DistMode : int { Soft = 0, Hard, Fold, Rectify, Asym, Crush, Count };

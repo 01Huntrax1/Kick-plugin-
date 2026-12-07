@@ -219,6 +219,45 @@ private:
     Knob mixKnob, trimKnob;
 };
 
+// The SYNTH page: browser of synth sounds (factory + your own) on the left, the synth settings of the chosen layer on the right.
+class SynthPanel : public juce::Component, private juce::ListBoxModel, private juce::Timer
+{
+public:
+    explicit SynthPanel (CetanuProcessor&);
+    ~SynthPanel() override;
+    void setSlot (int s) { slot = juce::jlimit (0, kf::kMaxSlots - 1, s); refresh(); }
+    void refresh();                                  // after the patch changed
+    void rebuild();                                  // after the list of sounds changed
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void selectForTest (int row) { list.selectRow (row); }
+
+private:
+    struct Item { juce::String category, name; bool user = false; int factoryIndex = -1; };
+    struct Knob { juce::Slider s; juce::Label l; };
+    int getNumRows() override { return (int) view.size(); }
+    void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+    void selectedRowsChanged (int) override;
+    void timerCallback() override { stopTimer(); proc.keyboardState.noteOff (1, previewNote, 0.0f); }
+    void addKnob (Knob&, const juce::String& name, double lo, double hi, double step, const juce::String& suffix,
+                  std::function<void (kf::SlotParams&, float)> set, double mid = 0.0);
+    void audition();
+
+    CetanuProcessor& proc;
+    int slot = 0, previewNote = 60;
+    bool updating = false, applying = false;
+    std::vector<Item> items;
+    std::vector<int> view;                           // indices into items after the category / search filter
+    juce::ComboBox catBox, layerBox, sourceBox;
+    juce::TextEditor search;
+    juce::ListBox list;
+    juce::TextButton saveBtn { "SAVE LAYER AS..." }, deleteBtn { "DELETE" }, rollBtn { "ROLL LAYER" };
+    juce::ToggleButton autoPlay;
+    std::array<Knob, 10> knobs;
+    juce::Rectangle<int> listCard, editCard;
+    std::unique_ptr<juce::AlertWindow> prompt;
+};
+
 class DragSource : public juce::Component
 {
 public:
@@ -338,6 +377,7 @@ public:
     // used by the screenshot test
     void showPageForTest (int pg) { showPage (pg); }
     void overlayFolderForTest (const juce::String& rel) { if (overlay != nullptr) overlay->showFolderForTest (rel); }
+    void synthSelectForTest (int row) { synthPanel->selectForTest (row); }
     void samplerSlotForTest (int slot) { sampler->setSlot (slot); }
     void showRackForTest (int item) { rackBox.setSelectedId (item + 1, juce::sendNotificationSync); }
     void openOverlayForTest (int kind) { openOverlay (kind == 0 ? kfui::ManagerOverlay::Bank : kfui::ManagerOverlay::Vault, -1); }
@@ -367,7 +407,7 @@ private:
     kfui::LookAndFeel laf;
 
     // header
-    juce::TextButton tabs[3];
+    juce::TextButton tabs[4];
     juce::TextButton prevBtn { "<" }, nextBtn { ">" }, presetName, saveBtn { "SAVE" }, bankBtn { "BANK" }, vaultBtn { "VAULT" };
     kfui::Meter meter;
 
@@ -382,7 +422,8 @@ private:
     juce::Label infoLabel;
 
     // pages
-    juce::Component soundPage, samplerPage, fxPage;
+    juce::Component soundPage, samplerPage, fxPage, synthPage;
+    std::unique_ptr<kfui::SynthPanel> synthPanel;
     int page = 0;
 
     // sound page

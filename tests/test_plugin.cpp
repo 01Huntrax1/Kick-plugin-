@@ -68,6 +68,8 @@ int main (int argc, char** argv)
         ed->samplerSlotForTest (6);
         ed->showPageForTest (1); shot ("sampler");
         ed->showPageForTest (2); shot ("fx");
+        ed->showPageForTest (3); ed->synthSelectForTest (2); shot ("synth");
+        ed->showPageForTest (2);
         p.edit ([] (kf::KickPatch& k)
         {
             auto& r = k.slots[0].rack;
@@ -89,6 +91,27 @@ int main (int argc, char** argv)
         p.getStore().folderDelete ("samples/Kicks");
         demoDir.deleteRecursively();
         return 0;
+    }
+
+    // synth sounds: factory list, apply, user save/load/delete
+    {
+        const auto& fs = kf::factorySynthSounds();
+        CHECK (fs.size() >= 10, "factory synth sounds exist");
+        CHECK (kf::factorySynthSounds().size() == fs.size() && fs[0].name == kf::factorySynthSounds()[0].name, "factory synth sounds are stable");
+        p.setSlotSource (2, true);
+        p.applySynthSound (2, fs[3].params);
+        CHECK (! p.getPatch().slots[2].isSample, "applying a synth sound turns a sample layer back into synth");
+        CHECK (p.getPatch().slots[2].f0 == fs[3].params.f0 && p.getPatch().slots[2].decayMs == fs[3].params.decayMs, "synth sound settings applied");
+        CHECK (p.saveUserSynthSound ("Test Sound", 2), "user synth sound saved");
+        bool listed = false;
+        for (auto& n : p.listUserSynthSounds()) listed = listed || n == "Test Sound";
+        CHECK (listed, "user synth sound listed");
+        kf::SlotParams back;
+        CHECK (p.loadUserSynthSound ("Test Sound", back) && std::abs (back.f0 - fs[3].params.f0) < 0.01f, "user synth sound round trip");
+        p.deleteUserSynthSound ("Test Sound");
+        bool still = false;
+        for (auto& n : p.listUserSynthSounds()) still = still || n == "Test Sound";
+        CHECK (! still, "user synth sound deleted");
     }
 
     // silent without notes

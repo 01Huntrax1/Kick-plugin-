@@ -453,6 +453,39 @@ void processRack (const Rack& rack, std::vector<float>& buf, double sr)
     }
 }
 
+const std::vector<SynthSound>& factorySynthSounds()
+{
+    static const std::vector<SynthSound> list = []
+    {
+        std::vector<SynthSound> out;
+        for (int st = 0; st < styleCount(); ++st)
+        {
+            if (st == freeBuildIndex()) continue;
+            int counter[(int) Role::Count] = {};
+            for (uint32_t seed = 1; seed <= 3; ++seed)
+            {
+                const KickPatch p = makeStylePatch (st, seed);
+                for (const auto& s : p.slots)
+                {
+                    if (! s.active || s.isSample) continue;
+                    const int r = (int) s.role;
+                    SynthSound ss;
+                    ss.category = roleName (s.role);
+                    ss.name = std::string (styleName (st)) + " " + (++counter[r] < 10 ? "0" : "") + std::to_string (counter[r]);
+                    ss.params = s;
+                    ss.params.rack = Rack();
+                    ss.params.ampMseg = Mseg(); ss.params.pitchMseg = Mseg();
+                    ss.params.volumeDb = 0.0f; ss.params.pitchSemis = 0.0f; ss.params.stretch = 1.0f;
+                    ss.params.mute = ss.params.solo = ss.params.lock = false;
+                    out.push_back (std::move (ss));
+                }
+            }
+        }
+        return out;
+    }();
+    return list;
+}
+
 void randomizeRack (Rack& rack, uint32_t seed)
 {
     Rng rng (seed);
