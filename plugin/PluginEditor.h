@@ -105,6 +105,43 @@ private:
 };
 
 // Sample page card (edits the chosen layer's sample source): drop zone with waveform, 8 memory cells, level/pitch/stretch/fade
+// Multi-stage envelope editor of a sample layer (amplitude or pitch over time), after njohrr's MSEG:
+// drag a node, drag the diamond on a segment for its curve, click empty space to add a node, double click a node to delete it.
+class MsegEditor : public juce::Component
+{
+public:
+    explicit MsegEditor (CetanuProcessor&);
+    void setSlot (int s) { slot = s; refresh(); }
+    void refresh();
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+
+private:
+    const kf::Mseg& mseg() const;
+    float viewMs() const;                       // the time axis
+    juce::Rectangle<float> graph() const;
+    juce::Point<float> nodePos (int i) const;
+    juce::Point<float> diamondPos (int i) const;   // middle of the segment before node i
+    int hitNode (juce::Point<float>) const;
+    int hitDiamond (juce::Point<float>) const;
+    void edit (std::function<void (kf::Mseg&)> fn, bool undoable);
+    juce::String levelText (float level) const;
+
+    CetanuProcessor& proc;
+    int slot = 0;
+    int which = 0;                              // 0 amplitude, 1 pitch
+    bool updating = false;
+    int dragNode = -1, dragDiamond = -1;
+    float dragStartCurve = 0.0f; float dragStartY = 0.0f;
+    juce::Point<float> hover { -1, -1 };
+    juce::TextButton ampTab { "AMP" }, pitchTab { "PITCH" }, onBtn { "ON" }, resetBtn { "RESET" };
+};
+
 class SamplerPanel : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
@@ -145,6 +182,7 @@ private:
     juce::ComboBox role, curve;
     std::array<Cell, CetanuProcessor::kSamplerCells> cells;
     std::array<Knob, 5> knobs;
+    MsegEditor mseg;
     juce::Rectangle<int> zone, clearRect;
     int dragMarker = 0;
     bool dropHover = false, updating = false, moved = false;
@@ -280,6 +318,7 @@ public:
     // used by the screenshot test
     void showPageForTest (int pg) { showPage (pg); }
     void overlayFolderForTest (const juce::String& rel) { if (overlay != nullptr) overlay->showFolderForTest (rel); }
+    void samplerSlotForTest (int slot) { sampler->setSlot (slot); }
     void showRackForTest (int item) { rackBox.setSelectedId (item + 1, juce::sendNotificationSync); }
     void openOverlayForTest (int kind) { openOverlay (kind == 0 ? kfui::ManagerOverlay::Bank : kfui::ManagerOverlay::Vault, -1); }
 

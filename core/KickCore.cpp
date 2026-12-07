@@ -203,6 +203,7 @@ void rollSlotFromSpec (SlotParams& s, Role role, const RoleSpec& sp, Rng& rng, b
 
     s = SlotParams();
     s.rack = old.rack;                                   // the layer's effects are the user's, a roll keeps them
+    s.ampMseg = old.ampMseg; s.pitchMseg = old.pitchMseg;
     s.sampleName = old.sampleName; s.sample = old.sample;
     s.sampleStart = old.sampleStart; s.sampleEnd = old.sampleEnd;
     s.active = true;
@@ -320,6 +321,7 @@ static void resetSynthSlot (SlotParams& s)
     s.sampleName = keep.sampleName; s.sample = keep.sample;
     s.sampleStart = keep.sampleStart; s.sampleEnd = keep.sampleEnd;
     s.rack = keep.rack;
+    s.ampMseg = keep.ampMseg; s.pitchMseg = keep.pitchMseg;
 }
 
 void randomize (KickPatch& patch, uint32_t seed, float chaos)
@@ -976,6 +978,28 @@ std::vector<float> sampleSlot (const SlotParams& s, double sr)
     const size_t cap = (size_t) (kMaxLayerSeconds * sr);
     if (x.size() > cap) x.resize (cap);
     if (x.size() < 16) x.resize (16, 0.0f);
+
+    // MSEGs: pitch (varispeed read of the finished sample) and amplitude over time
+    if (s.pitchMseg.on && s.pitchMseg.count > 0)
+    {
+        const std::vector<float> src = x;
+        const int m = (int) src.size();
+        double pos = 0.0;
+        for (int i = 0; i < m; ++i)
+        {
+            const float semis = (s.pitchMseg.eval ((float) ((double) i * 1000.0 / sr)) - 0.5f) * 2.0f * kMsegPitchRangeSemis;
+            if (pos >= (double) m - 1.0) { x[(size_t) i] = 0.0f; continue; }
+            const int i1 = (int) pos;
+            const float fr = (float) (pos - (double) i1);
+            const float y0 = src[(size_t) std::max (0, i1 - 1)], y1 = src[(size_t) i1], y2 = src[(size_t) std::min (m - 1, i1 + 1)], y3 = src[(size_t) std::min (m - 1, i1 + 2)];
+            const float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+            x[(size_t) i] = ((c3 * fr + c2) * fr + c1) * fr + y1;
+            pos += std::pow (2.0, (double) semis / 12.0);
+        }
+    }
+    if (s.ampMseg.on && s.ampMseg.count > 0)
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] *= clampf (s.ampMseg.eval ((float) ((double) i * 1000.0 / sr)), 0.0f, 1.0f);
     return x;
 }
 } // namespace
@@ -1034,6 +1058,15 @@ std::string serializePatch (const KickPatch& p)
           << " off=" << s.offsetMs << " man=" << s.manualOffset
           << " sst=" << s.sampleStart << " sen=" << s.sampleEnd << " smp=" << s.isSample << " sname=" << encodeToken (s.sampleName) << "\n";
     }
+    for (int i = 0; i < kMaxSlots; ++i)
+        for (int w = 0; w < 2; ++w)
+        {
+            const auto& m = w == 0 ? p.slots[(size_t) i].ampMseg : p.slots[(size_t) i].pitchMseg;
+            if (m.count == 0 && ! m.on) continue;
+            o << "m " << i << " " << w << " on=" << m.on << " n=" << m.count;
+            for (int k = 0; k < m.count; ++k) o << " t" << k << "=" << m.n[(size_t) k].timeMs << " l" << k << "=" << m.n[(size_t) k].level << " c" << k << "=" << m.n[(size_t) k].curve;
+            o << "\n";
+        }
     for (int i = 0; i < kMaxSlots; ++i)
     {
         const auto& rk = p.slots[(size_t) i].rack;
@@ -1099,7 +1132,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
         int idx = 0;
         int idx2 = 0;
         if (kind == "s" || kind == "e") ls >> idx;
-        if (kind == "r") ls >> idx >> idx2;
+        if (kind == "r" || kind == "m") ls >> idx >> idx2;
         for (auto& [k, v] : parseKV (ls))
         {
             const double d = std::atof (v.c_str());
@@ -1149,6 +1182,23 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "sst") s.sampleStart = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "sen") s.sampleEnd = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "sname") s.sampleName = decodeToken (v);
+            }
+            else if (kind == "m" && idx >= 0 && idx < kMaxSlots && idx2 >= 0 && idx2 < 2)
+            {
+                auto& m = idx2 == 0 ? r.slots[(size_t) idx].ampMseg : r.slots[(size_t) idx].pitchMseg;
+                if (k == "on") m.on = iv != 0;
+                else if (k == "n") m.count = std::min (std::max (iv, 0), kMsegNodes);
+                else if (k.size() >= 2 && (k[0] == 't' || k[0] == 'l' || k[0] == 'c') && k.substr (1).find_first_not_of ("0123456789") == std::string::npos)
+                {
+                    const int ni = std::atoi (k.c_str() + 1);
+                    if (ni >= 0 && ni < kMsegNodes)
+                    {
+                        auto& nd = m.n[(size_t) ni];
+                        if (k[0] == 't') nd.timeMs = clampf ((float) d, 0.0f, 20000.0f);
+                        else if (k[0] == 'l') nd.level = clampf ((float) d, 0.0f, 1.0f);
+                        else nd.curve = clampf ((float) d, -1.0f, 1.0f);
+                    }
+                }
             }
             else if (kind == "r" && idx >= 0 && idx < kMaxSlots && idx2 >= 0 && idx2 < kRackSlots)
             {

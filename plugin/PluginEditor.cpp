@@ -591,10 +591,282 @@ void RackPanel::mouseDown (const juce::MouseEvent& e)
     }
 }
 
+// ------------------------------------------------------------------- MSEG --
+MsegEditor::MsegEditor (CetanuProcessor& p) : proc (p)
+{
+    for (auto* b : { &ampTab, &pitchTab })
+    {
+        b->setClickingTogglesState (true);
+        b->setRadioGroupId (771);
+        addAndMakeVisible (*b);
+    }
+    ampTab.setToggleState (true, juce::dontSendNotification);
+    ampTab.onClick = [this] { which = 0; refresh(); };
+    pitchTab.onClick = [this] { which = 1; refresh(); };
+    onBtn.setClickingTogglesState (true);
+    onBtn.setTooltip ("Use this envelope on the sample");
+    onBtn.onClick = [this]
+    {
+        if (updating) return;
+        const bool on = onBtn.getToggleState();
+        const float len = std::max (100.0f, viewMs());
+        const float flat = which == 0 ? 1.0f : 0.5f;
+        edit ([on, len, flat] (kf::Mseg& m)
+        {
+            m.on = on;
+            if (on && m.count == 0) { m.count = 2; m.n[0] = { 0.0f, flat, 0.0f }; m.n[1] = { len, flat, 0.0f }; }
+        }, true);
+    };
+    resetBtn.setTooltip ("Back to a flat line");
+    resetBtn.onClick = [this]
+    {
+        const float len = std::max (100.0f, viewMs());
+        const float flat = which == 0 ? 1.0f : 0.5f;
+        edit ([len, flat] (kf::Mseg& m) { m.count = 2; m.n[0] = { 0.0f, flat, 0.0f }; m.n[1] = { len, flat, 0.0f }; }, true);
+    };
+    for (auto* b : { &onBtn, &resetBtn }) addAndMakeVisible (*b);
+}
+
+const kf::Mseg& MsegEditor::mseg() const
+{
+    const auto& s = proc.getPatch().slots[(size_t) slot];
+    return which == 0 ? s.ampMseg : s.pitchMseg;
+}
+
+float MsegEditor::viewMs() const
+{
+    const auto& s = proc.getPatch().slots[(size_t) slot];
+    float len = 400.0f;
+    if (s.sample != nullptr && ! s.sample->mono.empty())
+        len = (s.sampleEnd - s.sampleStart) * (float) s.sample->mono.size() / (float) std::max (1, s.sample->rate) * 1000.0f * s.stretch;
+    const auto& m = which == 0 ? s.ampMseg : s.pitchMseg;
+    const float last = m.count > 0 ? m.n[(size_t) m.count - 1].timeMs : 0.0f;
+    return std::max (50.0f, std::max (len, last * 1.02f));
+}
+
+juce::Rectangle<float> MsegEditor::graph() const
+{
+    return juce::Rectangle<float> ((float) getWidth() - 0.0f, (float) getHeight() - 28.0f).withPosition (0.0f, 28.0f).reduced (6.0f, 8.0f);
+}
+
+juce::Point<float> MsegEditor::nodePos (int i) const
+{
+    const auto g = graph();
+    const auto& n = mseg().n[(size_t) i];
+    return { g.getX() + g.getWidth() * n.timeMs / viewMs(), g.getBottom() - g.getHeight() * n.level };
+}
+
+juce::Point<float> MsegEditor::diamondPos (int i) const
+{
+    const auto& m = mseg();
+    const auto g = graph();
+    const auto& a = m.n[(size_t) i - 1];
+    const float tm = 0.5f * (a.timeMs + m.n[(size_t) i].timeMs);
+    return { g.getX() + g.getWidth() * tm / viewMs(), g.getBottom() - g.getHeight() * m.eval (tm) };
+}
+
+int MsegEditor::hitNode (juce::Point<float> p) const
+{
+    for (int i = 0; i < mseg().count; ++i) if (nodePos (i).getDistanceFrom (p) < 9.0f) return i;
+    return -1;
+}
+
+int MsegEditor::hitDiamond (juce::Point<float> p) const
+{
+    for (int i = 1; i < mseg().count; ++i) if (diamondPos (i).getDistanceFrom (p) < 8.0f) return i;
+    return -1;
+}
+
+void MsegEditor::edit (std::function<void (kf::Mseg&)> fn, bool undoable)
+{
+    const int sl = slot, w = which;
+    proc.edit ([sl, w, fn] (kf::KickPatch& k)
+    {
+        auto& m = w == 0 ? k.slots[(size_t) sl].ampMseg : k.slots[(size_t) sl].pitchMseg;
+        fn (m);
+    }, undoable);
+}
+
+juce::String MsegEditor::levelText (float level) const
+{
+    if (which == 0) return juce::String (juce::roundToInt (level * 100.0f)) + " %";
+    const float st = (level - 0.5f) * 2.0f * kf::kMsegPitchRangeSemis;
+    return (st >= 0 ? "+" : "") + juce::String (st, 1) + " st";
+}
+
+void MsegEditor::refresh()
+{
+    const juce::ScopedValueSetter<bool> guard (updating, true);
+    ampTab.setToggleState (which == 0, juce::dontSendNotification);
+    pitchTab.setToggleState (which == 1, juce::dontSendNotification);
+    onBtn.setToggleState (mseg().on, juce::dontSendNotification);
+    repaint();
+}
+
+void MsegEditor::resized()
+{
+    auto top = getLocalBounds().removeFromTop (24);
+    ampTab.setBounds (top.removeFromLeft (60)); top.removeFromLeft (2);
+    pitchTab.setBounds (top.removeFromLeft (60)); top.removeFromLeft (10);
+    onBtn.setBounds (top.removeFromLeft (50)); top.removeFromLeft (4);
+    resetBtn.setBounds (top.removeFromLeft (64));
+}
+
+void MsegEditor::paint (juce::Graphics& g)
+{
+    using namespace theme;
+    const auto gr = graph();
+    paintInset (g, gr.expanded (4.0f, 6.0f), 3.0f);
+    const auto& m = mseg();
+    const float vm = viewMs();
+    const float a = m.on ? 1.0f : 0.4f;
+
+    // grid and axis labels
+    g.setColour (juce::Colours::white.withAlpha (0.06f));
+    for (int i = 1; i < 4; ++i) g.drawHorizontalLine ((int) (gr.getY() + gr.getHeight() * (float) i / 4.0f), gr.getX(), gr.getRight());
+    float step = 50.0f;
+    while (vm / step > 10.0f) step *= 2.0f;
+    g.setFont (mono (9.0f));
+    for (float t = 0.0f; t < vm; t += step)
+    {
+        const float x = gr.getX() + gr.getWidth() * t / vm;
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.drawVerticalLine ((int) x, gr.getY(), gr.getBottom());
+        g.setColour (dim);
+        g.drawText (juce::String ((int) t) + " ms", (int) x + 2, (int) gr.getBottom() - 11, 50, 10, juce::Justification::left);
+    }
+    g.setColour (dim);
+    g.drawText (which == 0 ? "100 %" : "+24 st", (int) gr.getX() + 3, (int) gr.getY() + 1, 60, 10, juce::Justification::left);
+    g.drawText (which == 0 ? "0" : "0 st", (int) gr.getX() + 3, (int) (gr.getCentreY() - 5), 60, 10, juce::Justification::left);
+
+    if (m.count == 0)
+    {
+        g.setFont (condensed (13.0f));
+        g.drawText ("SWITCH ON TO DRAW AN ENVELOPE", gr.toNearestInt(), juce::Justification::centred);
+        return;
+    }
+    juce::Path line, fill;
+    const int px = std::max (2, (int) gr.getWidth());
+    for (int x = 0; x <= px; ++x)
+    {
+        const float t = vm * (float) x / (float) px;
+        const float yv = gr.getBottom() - gr.getHeight() * juce::jlimit (0.0f, 1.0f, m.eval (t));
+        if (x == 0) { line.startNewSubPath (gr.getX(), yv); fill.startNewSubPath (gr.getX(), gr.getBottom()); fill.lineTo (gr.getX(), yv); }
+        else { line.lineTo (gr.getX() + (float) x * gr.getWidth() / (float) px, yv); fill.lineTo (gr.getX() + (float) x * gr.getWidth() / (float) px, yv); }
+    }
+    fill.lineTo (gr.getRight(), gr.getBottom()); fill.closeSubPath();
+    g.setColour (red.withAlpha (0.18f * a)); g.fillPath (fill);
+    g.setColour (red.withAlpha (a)); g.strokePath (line, juce::PathStrokeType (2.0f));
+
+    for (int i = 1; i < m.count; ++i)
+    {
+        const auto d = diamondPos (i);
+        juce::Path dia; dia.addQuadrilateral (d.x, d.y - 5, d.x + 5, d.y, d.x, d.y + 5, d.x - 5, d.y);
+        g.setColour (orange.withAlpha (a)); g.fillPath (dia);
+    }
+    for (int i = 0; i < m.count; ++i)
+    {
+        const auto n = nodePos (i);
+        g.setColour (juce::Colours::black); g.fillEllipse (n.x - 6, n.y - 6, 12, 12);
+        g.setColour ((i == dragNode ? juce::Colours::white : red).withAlpha (a)); g.fillEllipse (n.x - 4.5f, n.y - 4.5f, 9, 9);
+    }
+    if (dragNode >= 0 || hitNode (hover) >= 0)
+    {
+        const int i = dragNode >= 0 ? dragNode : hitNode (hover);
+        const auto n = nodePos (i);
+        g.setColour (juce::Colours::white);
+        g.setFont (mono (10.0f, true));
+        const auto txt = juce::String (m.n[(size_t) i].timeMs, 0) + " ms   " + levelText (m.n[(size_t) i].level);
+        g.drawText (txt, juce::Rectangle<float> (n.x - 60, n.y - 22, 120, 12).toNearestInt().constrainedWithin (getLocalBounds()), juce::Justification::centred);
+    }
+}
+
+void MsegEditor::mouseMove (const juce::MouseEvent& e)
+{
+    hover = e.position;
+    repaint();
+}
+
+void MsegEditor::mouseDown (const juce::MouseEvent& e)
+{
+    if (mseg().count == 0) return;
+    const auto p = e.position;
+    dragNode = hitNode (p); dragDiamond = -1;
+    if (dragNode < 0) dragDiamond = hitDiamond (p);
+    if (dragNode >= 0 || dragDiamond >= 0)
+    {
+        proc.checkpoint();
+        if (dragDiamond >= 0) { dragStartCurve = mseg().n[(size_t) dragDiamond].curve; dragStartY = p.y; }
+        if (! mseg().on) edit ([] (kf::Mseg& m) { m.on = true; }, false);
+        return;
+    }
+    // empty space: add a node there
+    const auto gr = graph();
+    if (! gr.expanded (4.0f).contains (p) || mseg().count >= kf::kMsegNodes) return;
+    const float t = juce::jlimit (0.0f, viewMs(), (p.x - gr.getX()) / gr.getWidth() * viewMs());
+    const float lv = juce::jlimit (0.0f, 1.0f, (gr.getBottom() - p.y) / gr.getHeight());
+    proc.checkpoint();
+    edit ([t, lv] (kf::Mseg& m)
+    {
+        m.on = true;
+        m.n[(size_t) m.count++] = { t, lv, 0.0f };
+        m.sort();
+    }, false);
+    dragNode = -1;
+    for (int i = 0; i < mseg().count; ++i) if (std::fabs (mseg().n[(size_t) i].timeMs - t) < 1e-3f) dragNode = i;
+}
+
+void MsegEditor::mouseDrag (const juce::MouseEvent& e)
+{
+    const auto gr = graph();
+    if (dragNode >= 0)
+    {
+        const int i = dragNode;
+        const auto& m = mseg();
+        const float lo = i > 0 ? m.n[(size_t) i - 1].timeMs : 0.0f;
+        const float hi = i + 1 < m.count ? m.n[(size_t) i + 1].timeMs : viewMs() * 1.5f;
+        const float t = juce::jlimit (lo, hi, (e.position.x - gr.getX()) / gr.getWidth() * viewMs());
+        const float lv = juce::jlimit (0.0f, 1.0f, (gr.getBottom() - e.position.y) / gr.getHeight());
+        edit ([i, t, lv] (kf::Mseg& k) { if (i < k.count) { k.n[(size_t) i].timeMs = t; k.n[(size_t) i].level = lv; } }, false);
+    }
+    else if (dragDiamond >= 0)
+    {
+        const int i = dragDiamond;
+        const float c = juce::jlimit (-1.0f, 1.0f, dragStartCurve + (e.position.y - dragStartY) / 60.0f * (mseg().n[(size_t) i].level >= mseg().n[(size_t) i - 1].level ? 1.0f : -1.0f));
+        edit ([i, c] (kf::Mseg& k) { if (i < k.count) k.n[(size_t) i].curve = c; }, false);
+    }
+    hover = e.position;
+    repaint();
+}
+
+void MsegEditor::mouseUp (const juce::MouseEvent&)
+{
+    dragNode = dragDiamond = -1;
+    repaint();
+}
+
+void MsegEditor::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const int n = hitNode (e.position);
+    if (n >= 0 && mseg().count > 2)
+    {
+        edit ([n] (kf::Mseg& m)
+        {
+            for (int k = n; k + 1 < m.count; ++k) m.n[(size_t) k] = m.n[(size_t) k + 1];
+            --m.count;
+        }, true);
+        dragNode = -1;
+        return;
+    }
+    const int d = hitDiamond (e.position);
+    if (d >= 0) edit ([d] (kf::Mseg& m) { m.n[(size_t) d].curve = 0.0f; }, true);
+}
+
 // ---------------------------------------------------------------- sampler ---
 SamplerPanel::SamplerPanel (CetanuProcessor& p, std::function<void (int)> ov)
-    : proc (p), openVault (std::move (ov))
+    : proc (p), openVault (std::move (ov)), mseg (p)
 {
+    addAndMakeVisible (mseg);
     for (int i = 0; i < kf::kMaxSlots; ++i) layerBox.addItem ("Layer " + juce::String (i + 1), i + 1);
     layerBox.setSelectedId (1, juce::dontSendNotification);
     layerBox.onChange = [this] { slot = layerBox.getSelectedId() - 1; refresh(); };
@@ -701,6 +973,8 @@ void SamplerPanel::refresh()
         c.setAlpha (name.isEmpty() ? 0.45f : 1.0f);
     }
     layerBox.setSelectedId (slot + 1, juce::dontSendNotification);
+    mseg.setSlot (slot);
+    mseg.setAlpha (proc.getPatch().slots[(size_t) slot].isSample ? 1.0f : 0.4f);
     sourceBox.setSelectedId (s.isSample ? 2 : 1, juce::dontSendNotification);
     const float a = s.isSample ? 1.0f : 0.5f;
     for (auto& k : knobs) { k.s.setAlpha (a); k.l.setAlpha (a); }
@@ -760,7 +1034,7 @@ void SamplerPanel::resized()
         layerBox.setBounds (hdr.removeFromRight (110));
     }
     r.removeFromTop (6);
-    zone = r.removeFromTop (230);
+    zone = r.removeFromTop (112);
     clearRect = juce::Rectangle<int> (zone.getRight() - 28, zone.getY() + 2, 26, 22);
     r.removeFromTop (8);
 
@@ -778,7 +1052,9 @@ void SamplerPanel::resized()
     for (auto& c : cells) { c.setBounds (cellRow.removeFromLeft (cw)); cellRow.removeFromLeft (4); }
     r.removeFromTop (14);
 
-    auto kr = r.removeFromTop (110);
+    auto kr = r.removeFromTop (100);
+    r.removeFromTop (6);
+    mseg.setBounds (r);
     const int kw = kr.getWidth() / 5;
     for (auto& k : knobs)
     {

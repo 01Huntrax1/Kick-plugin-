@@ -332,6 +332,44 @@ int main()
         }
     }
 
+    // ---- MSEG (sample layers: amplitude and pitch over time)
+    {
+        kf::Mseg m; m.on = true; m.count = 3;
+        m.n[0] = { 0.0f, 0.0f, 0.0f }; m.n[1] = { 100.0f, 1.0f, 0.0f }; m.n[2] = { 300.0f, 0.5f, 0.0f };
+        CHECK (std::fabs (m.eval (0.0f)) < 1e-6f && std::fabs (m.eval (50.0f) - 0.5f) < 1e-4f && std::fabs (m.eval (100.0f) - 1.0f) < 1e-5f, "mseg linear segment");
+        CHECK (std::fabs (m.eval (200.0f) - 0.75f) < 1e-4f && std::fabs (m.eval (999.0f) - 0.5f) < 1e-6f, "mseg tail holds the last level");
+        m.n[1].curve = 0.8f;
+        CHECK (m.eval (50.0f) < 0.5f, "mseg curve bends the segment");
+        m.n[1] = { 400.0f, 1.0f, 0.0f }; m.sort();
+        CHECK (m.n[1].timeMs <= m.n[2].timeMs, "mseg sort");
+
+        // a sample layer: flat MSEGs must not change the sound, shaped ones must
+        auto sd = std::make_shared<kf::SampleData>();
+        sd->rate = 44100;
+        for (int i = 0; i < 22050; ++i) sd->mono.push_back (0.8f * std::sin (6.2831853f * 110.0f * (float) i / 44100.0f));
+        kf::SlotParams s; s.active = true; s.isSample = true; s.sample = sd; s.sampleName = "x.wav";
+        const auto base = kf::renderSlot (s, sr);
+        s.ampMseg.on = true; s.ampMseg.count = 2; s.ampMseg.n[0] = { 0.0f, 1.0f, 0.0f }; s.ampMseg.n[1] = { 500.0f, 1.0f, 0.0f };
+        s.pitchMseg.on = true; s.pitchMseg.count = 2; s.pitchMseg.n[0] = { 0.0f, 0.5f, 0.0f }; s.pitchMseg.n[1] = { 500.0f, 0.5f, 0.0f };
+        const auto flat = kf::renderSlot (s, sr);
+        double dmax = 0; for (size_t i = 0; i < base.size() && i < flat.size(); ++i) dmax = std::max (dmax, (double) std::fabs (base[i] - flat[i]));
+        CHECK (base.size() == flat.size() && dmax < 0.01, "flat MSEGs leave the sample alone (%.4f)", dmax);
+        s.ampMseg.n[0].level = 0.0f; s.ampMseg.n[1].level = 1.0f;
+        const auto rise = kf::renderSlot (s, sr);
+        CHECK (rise != flat && finiteAll (rise), "amp MSEG changes the layer");
+        s.pitchMseg.n[1].level = 1.0f;
+        const auto sweep = kf::renderSlot (s, sr);
+        CHECK (sweep != rise && sweep.size() == rise.size() && finiteAll (sweep), "pitch MSEG changes the layer, length kept");
+
+        kf::KickPatch p; p.slots[2] = s; p.slots[2].active = true;
+        kf::KickPatch q;
+        CHECK (kf::deserializePatch (kf::serializePatch (p), q), "mseg patch parses");
+        const auto& qa = q.slots[2].ampMseg; const auto& qp = q.slots[2].pitchMseg;
+        CHECK (qa.on && qa.count == 2 && std::fabs (qa.n[1].timeMs - 500.0f) < 1e-3f && qp.on && std::fabs (qp.n[1].level - 1.0f) < 1e-4f, "mseg round trip");
+        kf::randomizeSlot (p, 2, 11);
+        CHECK (p.slots[2].ampMseg.count == 2, "mseg survives a roll");
+    }
+
     if (failures == 0) std::printf ("all kick core tests passed\n");
     return failures == 0 ? 0 : 1;
 }

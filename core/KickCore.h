@@ -42,6 +42,22 @@ struct SampleData
     int rate = 44100;
 };
 
+// ------------------------------------------------------------- MSEG ------
+// Multi-stage envelope (like njohrr's modulation MSEG): up to 8 nodes, each with a time (ms from the start of the layer),
+// a level (0..1) and the curve of the segment before it (-1..1, shape x^exp(curve*2.5)). Before the first node the level of
+// the first node holds, after the last node the level of the last node holds.
+constexpr int kMsegNodes = 8;
+constexpr float kMsegPitchRangeSemis = 24.0f;      // pitch MSEG: level 0.5 = no change, 0 / 1 = -24 / +24 semitones
+struct MsegNode { float timeMs = 0.0f; float level = 1.0f; float curve = 0.0f; };
+struct Mseg
+{
+    bool on = false;
+    int count = 0;
+    std::array<MsegNode, kMsegNodes> n;
+    float eval (float tMs) const;
+    void sort();                                    // keeps the nodes in time order
+};
+
 // ------------------------------------------------------------- layer FX ---
 // Every layer owns a small rack of effects (processed in order, before the layer is levelled).
 constexpr int kRackSlots = 8;
@@ -98,6 +114,7 @@ struct SlotParams
     float sampleEnd = 1.0f;
 
     Rack rack;                  // this layer's effects
+    Mseg ampMseg, pitchMseg;    // sample layers: amplitude and pitch over time
 
     // Synthesis shape (set by the randomizer / styles)
     float f0 = 220.0f;          // start frequency (Hz)

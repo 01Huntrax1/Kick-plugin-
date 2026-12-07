@@ -396,6 +396,28 @@ FxSlot makeFxSlot (FxType t)
     return s;
 }
 
+float Mseg::eval (float t) const
+{
+    if (count <= 0) return 1.0f;
+    if (t <= n[0].timeMs || count == 1) return n[0].level;
+    for (int i = 1; i < count; ++i)
+    {
+        const auto& a = n[(size_t) i - 1];
+        const auto& b = n[(size_t) i];
+        if (t > b.timeMs) continue;
+        const float span = b.timeMs - a.timeMs;
+        if (span <= 1e-6f) return b.level;
+        const float f = clampf ((t - a.timeMs) / span, 0.0f, 1.0f);
+        return a.level + (b.level - a.level) * std::pow (f, std::exp (clampf (b.curve, -1.0f, 1.0f) * 2.5f));
+    }
+    return n[(size_t) count - 1].level;
+}
+
+void Mseg::sort()
+{
+    std::stable_sort (n.begin(), n.begin() + count, [] (const MsegNode& a, const MsegNode& b) { return a.timeMs < b.timeMs; });
+}
+
 void Rack::remove (int i)
 {
     if (i < 0 || i >= count) return;

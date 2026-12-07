@@ -38,6 +38,7 @@ int main (int argc, char** argv)
             juce::AudioBuffer<float> b (1, (int) kick.size());
             b.copyFrom (0, 0, kick.data(), (int) kick.size());
             w->writeFromAudioSampleBuffer (b, 0, (int) kick.size());
+            w.reset(); // flushes and closes the file
             p.loadFileIntoSlot (6 + k, f);
         }
         p.importToVault (demoDir.getChildFile ("Demo Kick Long.wav"), "Kicks");
@@ -57,6 +58,14 @@ int main (int argc, char** argv)
             png.writeImageToStream (img, *os);
         };
         ed->showPageForTest (0); shot ("sound");
+        p.edit ([] (kf::KickPatch& k)
+        {
+            auto& a = k.slots[6].ampMseg; a.on = true; a.count = 4;
+            a.n[0] = { 0.0f, 0.0f, 0.0f }; a.n[1] = { 8.0f, 1.0f, -0.3f }; a.n[2] = { 120.0f, 0.55f, 0.4f }; a.n[3] = { 330.0f, 0.0f, 0.5f };
+            auto& pm = k.slots[6].pitchMseg; pm.on = true; pm.count = 3;
+            pm.n[0] = { 0.0f, 0.8f, 0.0f }; pm.n[1] = { 70.0f, 0.5f, 0.6f }; pm.n[2] = { 330.0f, 0.5f, 0.0f };
+        });
+        ed->samplerSlotForTest (6);
         ed->showPageForTest (1); shot ("sampler");
         ed->showPageForTest (2); shot ("fx");
         p.edit ([] (kf::KickPatch& k)
