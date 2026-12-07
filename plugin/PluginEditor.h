@@ -36,8 +36,8 @@ void paintCard (juce::Graphics&, juce::Rectangle<float>, const juce::String& tit
 
 constexpr int rowH = 34, gap = 4;
 constexpr int wActive = 26, wRole = 92, wVol = 92, wPitch = 92, wStretch = 92, wFin = 72, wFout = 72,
-              wCurve = 82, wBtn = 26;
-constexpr int rowW = wActive + wRole + wVol + wPitch + wStretch + wFin + wFout + wCurve + wBtn * 5 + gap * 12;
+              wCurve = 82, wBtn = 26, wSrc = 74;
+constexpr int rowW = wActive + wRole + wVol + wPitch + wStretch + wFin + wFout + wCurve + wSrc + wBtn * 4 + gap * 12;
 
 juce::Colour roleColour (kf::Role r);
 
@@ -82,7 +82,7 @@ private:
 class SlotRow : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    SlotRow (KickForgeProcessor&, int index, std::function<void (int)> openVault);
+    SlotRow (KickForgeProcessor&, int index, std::function<void (int)> openVault, std::function<void (int)> openSampler);
     void refresh (const kf::SlotParams&);
     void resized() override;
     bool isInterestedInFileDrag (const juce::StringArray&) override;
@@ -95,19 +95,21 @@ private:
     void addBar (juce::Slider&, double lo, double hi, double step, const juce::String& suffix, double mid = 0.0);
     KickForgeProcessor& proc;
     int idx;
-    std::function<void (int)> openVault;
+    std::function<void (int)> openVault, openSampler;
     juce::ToggleButton active;
-    juce::ComboBox role, curve;
+    juce::ComboBox role, curve, source;
     juce::Slider vol, pitch, stretch, fin, fout;
-    juce::TextButton vault { "V" }, dice { "R" }, lock { "L" }, mute { "M" }, solo { "S" };
+    juce::TextButton dice { "R" }, lock { "L" }, mute { "M" }, solo { "S" };
     bool updating = false, dropHover = false;
 };
 
-// Sampler page card: drop zone with waveform, 8 memory cells, level/pitch/stretch/fade
+// Sample page card (edits the chosen layer's sample source): drop zone with waveform, 8 memory cells, level/pitch/stretch/fade
 class SamplerPanel : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    SamplerPanel (KickForgeProcessor&, int samplerIndex, std::function<void (int)> openVault);
+    SamplerPanel (KickForgeProcessor&, std::function<void (int)> openVault);
+    void setSlot (int s) { slot = juce::jlimit (0, kf::kMaxSlots - 1, s); refresh(); }
+    int getSlot() const { return slot; }
     void refresh();
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -135,7 +137,8 @@ private:
                   std::function<void (kf::SlotParams&, float)> set, double mid = 0.0);
 
     KickForgeProcessor& proc;
-    int sampler, slot;
+    int slot = 0;
+    juce::ComboBox layerBox, sourceBox;
     std::function<void (int)> openVault;
     juce::TextButton vaultBtn { "VAULT" }, muteBtn { "M" }, soloBtn { "S" }, lockBtn { "L" };
     juce::ComboBox role, curve;
@@ -207,7 +210,7 @@ private:
 
     KickForgeProcessor& proc;
     Kind kind;
-    int targetSlot; // -1 = no target: offer LOAD S1 / LOAD S2
+    int targetSlot; // -1 = no target: offer LOAD TO LAYER...
     std::function<void()> onClose;
     std::vector<Row> rows;
     juce::ListBox list;
@@ -234,7 +237,7 @@ public:
     void resized() override;
 
     // used by the screenshot test
-    void showPageForTest (int page) { showPage (page); }
+    void showPageForTest (int pg) { showPage (pg); }
     void openOverlayForTest (int kind) { openOverlay (kind == 0 ? kfui::ManagerOverlay::Bank : kfui::ManagerOverlay::Vault, -1); }
 
 private:
@@ -292,7 +295,7 @@ private:
     juce::Rectangle<int> slotsHeaderArea, kickCard, analysisCard;
 
     // sampler page
-    std::array<std::unique_ptr<kfui::SamplerPanel>, 2> samplers;
+    std::unique_ptr<kfui::SamplerPanel> sampler;
 
     // fx page
     juce::ComboBox distMode;

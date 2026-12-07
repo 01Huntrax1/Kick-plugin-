@@ -97,7 +97,8 @@ public:
     bool loadVaultFileIntoSlot (int slot, const juce::String& vaultName);
     bool loadFileIntoSlot (int slot, const juce::File& file);    // imports to the vault first
     void clearSlot (int slot);
-    static constexpr int kSamplerSlot[2] = { 6, 7 };              // Sampler 1 / Sampler 2 pages edit these slots
+    bool setSlotSource (int slot, bool sample);                   // false = wanted a sample but the layer has none yet
+    int nextSampleSlot() const;                                   // first free layer to receive a sample
     static constexpr int kSamplerCells = 8;
     juce::String getSamplerCell (int sampler, int cell) const { return samplerCells[(size_t) sampler][(size_t) cell]; }
     void setSamplerCell (int sampler, int cell, const juce::String& vaultName);

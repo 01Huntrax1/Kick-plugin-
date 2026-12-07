@@ -307,6 +307,16 @@ void randomizeFx (KickPatch& patch, uint32_t seed, float amount)
     fx.bassBoostDb = rng.range (0.0f, 4.0f);
 }
 
+// A synth reset keeps what belongs to the layer's sample source (so Synth <-> Sample switching loses nothing).
+static void resetSynthSlot (SlotParams& s)
+{
+    const SlotParams keep = s;
+    s = SlotParams();
+    s.mute = keep.mute; s.solo = keep.solo;
+    s.sampleName = keep.sampleName; s.sample = keep.sample;
+    s.sampleStart = keep.sampleStart; s.sampleEnd = keep.sampleEnd;
+}
+
 void randomize (KickPatch& patch, uint32_t seed, float chaos)
 {
     Rng rng (seed);
@@ -320,7 +330,7 @@ void randomize (KickPatch& patch, uint32_t seed, float chaos)
             SlotParams& s = patch.slots[(size_t) i];
             if (s.lock || s.isSample) continue;
             const bool on = (i < 3) || rng.chance (i < 6 ? 0.7f : 0.25f);
-            if (!on) { const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo; continue; }
+            if (!on) { resetSynthSlot (s); continue; }
             const Role role = i == 0 ? Role::Punch : (Role) rng.irange (0, (int) Role::Count - 1);
             const StyleSpec& st = kStyles[rng.irange (0, kNumStyles - 1)];
             rollSlotFromSpec (s, role, specFor (st, role), rng, false);
@@ -337,7 +347,7 @@ void randomize (KickPatch& patch, uint32_t seed, float chaos)
             if (s.lock || s.isSample) return;
             if (!rng.chance (probability))
             {
-                const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo;
+                resetSynthSlot (s);
                 return;
             }
             rollSlotFromSpec (s, role, specFor (st, role), rng, false);
@@ -357,7 +367,7 @@ void randomize (KickPatch& patch, uint32_t seed, float chaos)
         for (int i = 6; i < kMaxSlots; ++i)
         {
             SlotParams& s = patch.slots[(size_t) i];
-            if (!s.lock && !s.isSample) { const SlotParams keep = s; s = SlotParams(); s.mute = keep.mute; s.solo = keep.solo; }
+            if (!s.lock && !s.isSample) { resetSynthSlot (s); }
         }
         if (!patch.fx.lock)
             rollFxForStyle (patch.fx, st, rng);

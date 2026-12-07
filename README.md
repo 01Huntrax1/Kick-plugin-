@@ -20,10 +20,10 @@ You roll a kick, lock the parts you like, tweak each layer, tighten the low end 
 - **Playback:** BPM manual or follow the host, Key Track (the played note repitches the kick, root note adjustable), on-screen keyboard.
 - **Presets and undo:** user presets (saved as small text files), undo/redo, full state saved in the DAW project.
 
-- **Sampler:** two sampler layers. Drop or load audio, trim with start/end markers, level, pitch (length kept), stretch (pitch kept), fades, 8 cells. Samples are embedded in the preset and the DAW project.
+- **Sample source:** every layer has a SOURCE switch (Synth or Sample). Switching keeps the other source, so you can flip back and forth. Drop audio on a row or pick it from the Sound Vault. The SAMPLE tab edits the chosen layer: trim markers, level, pitch (length kept), stretch (pitch kept), fades, 8 memory cells. Randomize leaves sample layers alone. Samples are embedded in the preset and the DAW project.
 - **Preset Bank:** presets as `.njopreset` files in `Documents/KickForge/Presets` with folders, search, favourites, rename, move, overwrite.
-- **Sound Vault:** your own samples in `Documents/KickForge/Samples` with the same folder/favourite handling, load to Sampler 1 or 2.
-- **UI:** tabbed Njo-style interface (Sound, Sampler, FX), ported from the native JUCE UI of [njohrr](https://github.com/01Huntrax1/njhorr) (branch `feat/modular-fx-rack`).
+- **Sound Vault:** your own samples in `Documents/KickForge/Samples` with the same folder/favourite handling, load into any layer.
+- **UI:** tabbed Njo-style interface (Sound, Sample, FX), ported from the native JUCE UI of [njohrr](https://github.com/01Huntrax1/njhorr) (branch `feat/modular-fx-rack`).
 
 ### Not in this version (compared to commercial kick builders)
 

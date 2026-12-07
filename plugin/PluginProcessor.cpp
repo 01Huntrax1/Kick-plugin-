@@ -452,25 +452,20 @@ int KickForgeProcessor::resolveSamples (kf::KickPatch& p)
     int missing = 0;
     for (auto& s : p.slots)
     {
-        if (! s.isSample || s.sample != nullptr) continue;
+        if (s.sample != nullptr || s.sampleName.empty()) continue;
         s.sample = getVaultSample (juce::String (s.sampleName));
-        if (s.sample == nullptr) { ++missing; s.active = false; } // keep the settings, silence the layer
+        if (s.sample == nullptr && s.isSample) { ++missing; s.active = false; } // keep the settings, silence the layer
     }
     return missing;
 }
 
 // ---------------------------------------------------------- sampler layers ---
-void KickForgeProcessor::rememberInSamplerCells (int slot, const juce::String& name)
+void KickForgeProcessor::rememberInSamplerCells (int, const juce::String& name)
 {
-    for (int sm = 0; sm < 2; ++sm)
-    {
-        if (kSamplerSlot[sm] != slot) continue;
-        auto& cells = samplerCells[(size_t) sm];
-        for (auto& c : cells) if (c == name) return;
-        for (auto& c : cells) if (c.isEmpty()) { c = name; return; }
-        cells[0] = name; // all full: replace the first
-        return;
-    }
+    auto& cells = samplerCells[0]; // one shared memory bank for all layers
+    for (auto& c : cells) if (c == name) return;
+    for (auto& c : cells) if (c.isEmpty()) { c = name; return; }
+    cells[0] = name; // all full: replace the first
 }
 
 void KickForgeProcessor::setSamplerCell (int sampler, int cell, const juce::String& vaultName)
@@ -488,8 +483,7 @@ bool KickForgeProcessor::loadVaultFileIntoSlot (int slot, const juce::String& va
     edit ([&] (kf::KickPatch& p)
     {
         auto& s = p.slots[(size_t) slot];
-        const bool wasSample = s.isSample;
-        if (! wasSample) { const auto keepLock = s.lock; s = kf::SlotParams(); s.lock = keepLock; s.role = slot == 0 ? kf::Role::Punch : kf::Role::Crunch; }
+        if (! s.active) s.role = slot == 0 ? kf::Role::Punch : kf::Role::Crunch;
         if (s.sampleName != vaultName.toStdString()) { s.sampleStart = 0.0f; s.sampleEnd = 1.0f; }
         s.isSample = true;
         s.active = true;
@@ -507,10 +501,38 @@ bool KickForgeProcessor::loadFileIntoSlot (int slot, const juce::File& file)
     return name.isNotEmpty() && loadVaultFileIntoSlot (slot, name);
 }
 
-void KickForgeProcessor::clearSlot (int slot)
+static bool synthUntouched (const kf::SlotParams& s) { return juce::exactlyEqual (s.f0, kf::SlotParams().f0) && s.seed == 1; }
+
+void KickForgeProcessor::clearSlot (int slot) // unload the sample, back to the synth source
 {
     if (slot < 0 || slot >= kf::kMaxSlots) return;
-    edit ([slot] (kf::KickPatch& p) { auto& s = p.slots[(size_t) slot]; const auto lock = s.lock; s = kf::SlotParams(); s.lock = lock; });
+    edit ([slot] (kf::KickPatch& p)
+    {
+        auto& s = p.slots[(size_t) slot];
+        s.isSample = false; s.sample.reset(); s.sampleName.clear(); s.sampleStart = 0.0f; s.sampleEnd = 1.0f;
+        if (synthUntouched (s)) s.active = false;
+    });
+}
+
+bool KickForgeProcessor::setSlotSource (int slot, bool sample)
+{
+    if (slot < 0 || slot >= kf::kMaxSlots) return false;
+    if (sample && patch.slots[(size_t) slot].sample == nullptr) return false;
+    edit ([slot, sample] (kf::KickPatch& p)
+    {
+        auto& s = p.slots[(size_t) slot];
+        s.isSample = sample;
+        if (sample) s.active = true;
+        else if (s.active && synthUntouched (s)) kf::randomizeSlot (p, slot, (uint32_t) juce::Random::getSystemRandom().nextInt());
+    });
+    return true;
+}
+
+int KickForgeProcessor::nextSampleSlot() const
+{
+    for (int i = 0; i < kf::kMaxSlots; ++i)
+        if (! patch.slots[(size_t) i].active && ! patch.slots[(size_t) i].lock) return i;
+    return kf::kMaxSlots - 1;
 }
 
 // -------------------------------------------------------------- rendering ---
@@ -719,7 +741,7 @@ void KickForgeProcessor::getStateInformation (juce::MemoryBlock& dest)
     std::vector<std::string> done;
     for (const auto& s : patch.slots)
     {
-        if (! s.isSample || s.sample == nullptr) continue;
+        if (s.sample == nullptr) continue; // stashed samples of synth-source layers are kept too
         if (std::find (done.begin(), done.end(), s.sampleName) != done.end()) continue;
         done.push_back (s.sampleName);
         std::vector<juce::int16> pcm (s.sample->mono.size());

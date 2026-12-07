@@ -175,6 +175,20 @@ int main (int argc, char** argv)
         CHECK (p.getPatch().slots[6].isSample && p.getPatch().slots[6].active, "slot is a sampler layer");
         CHECK (p.getRendered()->kick != before, "sampler layer changes the kick");
         CHECK (p.getSamplerCell (0, 0) == id, "memory cell remembers the file");
+        {   // swap the source of an active synth layer: synth settings must survive the round trip
+            const auto f0 = p.getPatch().slots[1].f0;
+            const bool wasActive = p.getPatch().slots[1].active;
+            CHECK (p.loadVaultFileIntoSlot (1, id), "load a sample onto a synth layer");
+            CHECK (p.getPatch().slots[1].isSample && juce::exactlyEqual (p.getPatch().slots[1].f0, f0), "synth settings kept under the sample");
+            CHECK (p.setSlotSource (1, false) && ! p.getPatch().slots[1].isSample, "switch back to synth");
+            CHECK (p.getPatch().slots[1].active == wasActive && juce::exactlyEqual (p.getPatch().slots[1].f0, f0), "synth source restored");
+            CHECK (p.setSlotSource (1, true) && p.getPatch().slots[1].isSample, "switch to the stored sample again");
+            p.randomizeAll();
+            CHECK (p.getPatch().slots[1].isSample, "roll keeps a sample source");
+            p.clearSlot (1);
+            CHECK (! p.getPatch().slots[1].isSample && p.getPatch().slots[1].sampleName.empty(), "clear unloads the sample");
+            CHECK (! p.setSlotSource (1, true), "no sample to switch to");
+        }
         const auto untrimmed = p.getRendered()->kick;
         p.edit ([] (kf::KickPatch& k) { k.slots[6].sampleStart = 0.3f; k.slots[6].sampleEnd = 0.6f; });
         CHECK (p.getRendered()->kick != untrimmed, "trim markers change the kick");

@@ -186,13 +186,17 @@ void Meter::paint (juce::Graphics& g)
 }
 
 // ------------------------------------------------------------- slot rows ----
-SlotRow::SlotRow (KickForgeProcessor& p, int index, std::function<void (int)> ov) : proc (p), idx (index), openVault (std::move (ov))
+SlotRow::SlotRow (KickForgeProcessor& p, int index, std::function<void (int)> ov, std::function<void (int)> os)
+    : proc (p), idx (index), openVault (std::move (ov)), openSampler (std::move (os))
 {
     addAndMakeVisible (active);
     for (int i = 0; i < (int) kf::Role::Count; ++i) role.addItem (kf::roleName ((kf::Role) i), i + 1);
     for (int i = 0; i < (int) kf::FadeCurve::Count; ++i) curve.addItem (kf::fadeCurveName ((kf::FadeCurve) i), i + 1);
+    source.addItem ("Synth", 1);
+    source.addItem ("Sample", 2);
     addAndMakeVisible (role);
     addAndMakeVisible (curve);
+    addAndMakeVisible (source);
 
     addBar (vol, -24.0, 10.0, 0.1, " dB");
     addBar (pitch, -24.0, 24.0, 0.01, " st");
@@ -200,13 +204,13 @@ SlotRow::SlotRow (KickForgeProcessor& p, int index, std::function<void (int)> ov
     addBar (fin, 0.0, 400.0, 0.5, " ms");
     addBar (fout, 0.0, 400.0, 0.5, " ms");
 
-    for (auto* b : { &vault, &dice, &lock, &mute, &solo })
+    for (auto* b : { &dice, &lock, &mute, &solo })
     {
         addAndMakeVisible (*b);
-        if (b != &dice && b != &vault) b->setClickingTogglesState (true);
+        if (b != &dice) b->setClickingTogglesState (true);
     }
     lock.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffc83d));
-    vault.setTooltip ("Load a sample from the Sound Vault into this layer (or drop an audio file on the row)");
+    source.setTooltip ("Sound source of this layer: the synth, or a sample from the Sound Vault (drop an audio file on the row to load one)");
     dice.setTooltip ("Re-roll this part (keeps its volume)");
 
     auto edit = [this] (std::function<void (kf::SlotParams&)> fn, bool undoable)
@@ -255,8 +259,18 @@ SlotRow::SlotRow (KickForgeProcessor& p, int index, std::function<void (int)> ov
     hook (fin, [] (kf::SlotParams& s, float v) { s.fadeInMs = v; });
     hook (fout, [] (kf::SlotParams& s, float v) { s.fadeOutMs = v; });
 
-    vault.onClick = [this] { if (openVault) openVault (idx); };
-    dice.onClick = [this] { proc.randomizeSlot (idx); };
+    source.onChange = [this]
+    {
+        if (updating) return;
+        const bool smp = source.getSelectedId() == 2;
+        if (! proc.setSlotSource (idx, smp) && openVault) openVault (idx); // no sample yet: pick one
+        refresh (proc.getPatch().slots[(size_t) idx]);
+    };
+    dice.onClick = [this]
+    {
+        if (proc.getPatch().slots[(size_t) idx].isSample) { if (openSampler) openSampler (idx); }
+        else proc.randomizeSlot (idx);
+    };
     lock.onClick = [this, edit] { const bool v = lock.getToggleState(); edit ([v] (kf::SlotParams& s) { s.lock = v; }, true); };
     mute.onClick = [this, edit] { const bool v = mute.getToggleState(); edit ([v] (kf::SlotParams& s) { s.mute = v; }, true); };
     solo.onClick = [this, edit] { const bool v = solo.getToggleState(); edit ([v] (kf::SlotParams& s) { s.solo = v; }, true); };
@@ -287,11 +301,12 @@ void SlotRow::refresh (const kf::SlotParams& s)
     lock.setToggleState (s.lock, juce::dontSendNotification);
     mute.setToggleState (s.mute, juce::dontSendNotification);
     solo.setToggleState (s.solo, juce::dontSendNotification);
-    vault.setToggleState (s.isSample, juce::dontSendNotification);
-    vault.setTooltip (s.isSample ? juce::String ("Sample: ") + s.sampleName : juce::String ("Load a sample from the Sound Vault into this layer (or drop an audio file on the row)"));
-    dice.setEnabled (! s.isSample);
+    source.setSelectedId (s.isSample ? 2 : 1, juce::dontSendNotification);
+    source.setTooltip (s.isSample ? juce::String ("Sample: ") + s.sampleName : juce::String ("Sound source of this layer: the synth, or a sample from the Sound Vault (drop an audio file on the row to load one)"));
+    dice.setButtonText (s.isSample ? "E" : "R");
+    dice.setTooltip (s.isSample ? "Edit this sample (trim, pitch, stretch)" : "Re-roll this part (keeps its volume)");
     const float a = s.active ? 1.0f : 0.4f;
-    for (auto* c : std::initializer_list<juce::Component*> { &role, &curve, &vol, &pitch, &stretch, &fin, &fout, &dice, &lock, &mute, &solo, &vault })
+    for (auto* c : std::initializer_list<juce::Component*> { &role, &curve, &vol, &pitch, &stretch, &fin, &fout, &dice, &lock, &mute, &solo, &source })
         c->setAlpha (a);
     role.setColour (juce::ComboBox::textColourId, roleColour (s.role));
     repaint();
@@ -303,7 +318,7 @@ void SlotRow::resized()
     auto put = [&r] (juce::Component& c, int w) { c.setBounds (r.removeFromLeft (w)); r.removeFromLeft (gap); };
     put (active, wActive); put (role, wRole); put (vol, wVol); put (pitch, wPitch); put (stretch, wStretch);
     put (fin, wFin); put (fout, wFout); put (curve, wCurve);
-    put (vault, wBtn); put (dice, wBtn); put (lock, wBtn); put (mute, wBtn); put (solo, wBtn);
+    put (source, wSrc); put (dice, wBtn); put (lock, wBtn); put (mute, wBtn); put (solo, wBtn);
 }
 
 bool SlotRow::isInterestedInFileDrag (const juce::StringArray& f) { return anyAudio (f); }
@@ -346,9 +361,22 @@ void DragSource::mouseDrag (const juce::MouseEvent& e)
 }
 
 // ---------------------------------------------------------------- sampler ---
-SamplerPanel::SamplerPanel (KickForgeProcessor& p, int samplerIndex, std::function<void (int)> ov)
-    : proc (p), sampler (samplerIndex), slot (KickForgeProcessor::kSamplerSlot[samplerIndex]), openVault (std::move (ov))
+SamplerPanel::SamplerPanel (KickForgeProcessor& p, std::function<void (int)> ov)
+    : proc (p), openVault (std::move (ov))
 {
+    for (int i = 0; i < kf::kMaxSlots; ++i) layerBox.addItem ("Layer " + juce::String (i + 1), i + 1);
+    layerBox.setSelectedId (1, juce::dontSendNotification);
+    layerBox.onChange = [this] { slot = layerBox.getSelectedId() - 1; refresh(); };
+    addAndMakeVisible (layerBox);
+    sourceBox.addItem ("Synth", 1);
+    sourceBox.addItem ("Sample", 2);
+    sourceBox.onChange = [this]
+    {
+        if (updating) return;
+        if (! proc.setSlotSource (slot, sourceBox.getSelectedId() == 2) && openVault) openVault (slot);
+        refresh();
+    };
+    addAndMakeVisible (sourceBox);
     for (int i = 0; i < (int) kf::Role::Count; ++i) role.addItem (kf::roleName ((kf::Role) i), i + 1);
     for (int i = 0; i < (int) kf::FadeCurve::Count; ++i) curve.addItem (kf::fadeCurveName ((kf::FadeCurve) i), i + 1);
     addAndMakeVisible (role);
@@ -380,8 +408,8 @@ SamplerPanel::SamplerPanel (KickForgeProcessor& p, int samplerIndex, std::functi
         c.setButtonText (juce::String (i + 1));
         c.onPress = [this, i] (bool right)
         {
-            const auto name = proc.getSamplerCell (sampler, i);
-            if (right) { proc.setSamplerCell (sampler, i, {}); return; }
+            const auto name = proc.getSamplerCell (0, i);
+            if (right) { proc.setSamplerCell (0, i, {}); return; }
             if (name.isEmpty()) { if (openVault) openVault (slot); }
             else proc.loadVaultFileIntoSlot (slot, name);
         };
@@ -435,12 +463,14 @@ void SamplerPanel::refresh()
     lockBtn.setToggleState (s.lock, juce::dontSendNotification);
     for (int i = 0; i < KickForgeProcessor::kSamplerCells; ++i)
     {
-        const auto name = proc.getSamplerCell (sampler, i);
+        const auto name = proc.getSamplerCell (0, i);
         auto& c = cells[(size_t) i];
         c.setToggleState (s.isSample && name.isNotEmpty() && name.toStdString() == s.sampleName, juce::dontSendNotification);
         c.setTooltip (name.isEmpty() ? "Empty memory: click to pick a file" : name + " (right-click to clear)");
         c.setAlpha (name.isEmpty() ? 0.45f : 1.0f);
     }
+    layerBox.setSelectedId (slot + 1, juce::dontSendNotification);
+    sourceBox.setSelectedId (s.isSample ? 2 : 1, juce::dontSendNotification);
     const float a = s.isSample ? 1.0f : 0.5f;
     for (auto& k : knobs) { k.s.setAlpha (a); k.l.setAlpha (a); }
     repaint();
@@ -449,7 +479,7 @@ void SamplerPanel::refresh()
 void SamplerPanel::paint (juce::Graphics& g)
 {
     using namespace theme;
-    paintCard (g, getLocalBounds().toFloat(), "Sampler " + juce::String (sampler + 1));
+    paintCard (g, getLocalBounds().toFloat(), "Sample source");
     const auto& s = proc.getPatch().slots[(size_t) slot];
 
     paintInset (g, zone.toFloat(), 3.0f);
@@ -480,7 +510,7 @@ void SamplerPanel::paint (juce::Graphics& g)
     {
         g.setColour (dropHover ? red : dim);
         g.setFont (condensed (14.0f).withExtraKerningFactor (0.1f));
-        g.drawText (s.isSample ? "FILE MISSING - CLICK TO LOAD" : "DROP AUDIO / CLICK TO LOAD", zone, juce::Justification::centred);
+        g.drawText (s.isSample ? "FILE MISSING - CLICK TO LOAD" : "DROP AUDIO / CLICK TO LOAD A SAMPLE FOR THIS LAYER", zone, juce::Justification::centred);
     }
     if (dropHover)
     {
@@ -492,8 +522,14 @@ void SamplerPanel::paint (juce::Graphics& g)
 void SamplerPanel::resized()
 {
     auto r = getLocalBounds().reduced (12);
-    r.removeFromTop (28);
-    zone = r.removeFromTop (130);
+    {
+        auto hdr = r.removeFromTop (26);
+        sourceBox.setBounds (hdr.removeFromRight (110));
+        hdr.removeFromRight (8);
+        layerBox.setBounds (hdr.removeFromRight (110));
+    }
+    r.removeFromTop (6);
+    zone = r.removeFromTop (230);
     clearRect = juce::Rectangle<int> (zone.getRight() - 28, zone.getY() + 2, 26, 22);
     r.removeFromTop (8);
 
@@ -651,8 +687,20 @@ ManagerOverlay::ManagerOverlay (KickForgeProcessor& p, Kind k, int target, std::
             addButton ("LOAD", [this] { if (auto* r = selected()) loadRow (*r, targetSlot); else setStatus ("SELECT A FILE FIRST"); });
         else
         {
-            addButton ("LOAD S1", [this] { if (auto* r = selected()) loadRow (*r, KickForgeProcessor::kSamplerSlot[0]); else setStatus ("SELECT A FILE FIRST"); });
-            addButton ("LOAD S2", [this] { if (auto* r = selected()) loadRow (*r, KickForgeProcessor::kSamplerSlot[1]); else setStatus ("SELECT A FILE FIRST"); });
+            addButton ("LOAD TO LAYER...", [this]
+            {
+                if (selected() == nullptr) { setStatus ("SELECT A FILE FIRST"); return; }
+                juce::PopupMenu m;
+                for (int i = 0; i < kf::kMaxSlots; ++i)
+                {
+                    const auto& s = proc.getPatch().slots[(size_t) i];
+                    m.addItem (i + 1, "Layer " + juce::String (i + 1) + (s.isSample ? "  (sample)" : s.active ? "  (synth)" : "  (empty)"));
+                }
+                m.showMenuAsync (juce::PopupMenu::Options(), [this] (int id)
+                {
+                    if (id > 0) if (auto* r = selected()) loadRow (*r, id - 1);
+                });
+            });
         }
     }
 
@@ -808,7 +856,7 @@ void ManagerOverlay::loadRow (const Row& r, int slot)
         else setStatus ("COULD NOT LOAD");
         return;
     }
-    if (slot < 0) { setStatus ("PICK LOAD S1 OR LOAD S2"); return; }
+    if (slot < 0) { setStatus ("PICK LOAD TO LAYER"); return; }
     if (proc.loadVaultFileIntoSlot (slot, r.id))
     {
         setStatus ("LOADED " + r.label.toUpperCase());
@@ -820,7 +868,7 @@ void ManagerOverlay::loadRow (const Row& r, int slot)
 void ManagerOverlay::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
 {
     if (row < 0 || row >= (int) rows.size()) return;
-    loadRow (rows[(size_t) row], targetSlot >= 0 ? targetSlot : (kind == Vault ? KickForgeProcessor::kSamplerSlot[0] : -1));
+    loadRow (rows[(size_t) row], targetSlot >= 0 ? targetSlot : (kind == Vault ? proc.nextSampleSlot() : -1));
 }
 
 void ManagerOverlay::updatePreview()
@@ -985,7 +1033,7 @@ KickForgeEditor::KickForgeEditor (KickForgeProcessor& p)
     auto openVaultFor = [this] (int slot) { openOverlay (kfui::ManagerOverlay::Vault, slot); };
 
     // header
-    static const char* tabNames[3] = { "SOUND", "SAMPLER", "FX" };
+    static const char* tabNames[3] = { "SOUND", "SAMPLE", "FX" };
     for (int i = 0; i < 3; ++i)
     {
         tabs[i].setButtonText (tabNames[i]);
@@ -1045,7 +1093,7 @@ KickForgeEditor::KickForgeEditor (KickForgeProcessor& p)
     soundPage.addAndMakeVisible (wave);
     for (int i = 0; i < kf::kMaxSlots; ++i)
     {
-        rows[(size_t) i] = std::make_unique<kfui::SlotRow> (proc, i, openVaultFor);
+        rows[(size_t) i] = std::make_unique<kfui::SlotRow> (proc, i, openVaultFor, [this] (int slot) { sampler->setSlot (slot); showPage (1); });
         slotPanel.addAndMakeVisible (*rows[(size_t) i]);
     }
     slotPanel.setSize (kfui::rowW, kf::kMaxSlots * kfui::rowH);
@@ -1075,11 +1123,8 @@ KickForgeEditor::KickForgeEditor (KickForgeProcessor& p)
     soundPage.addAndMakeVisible (analysis);
 
     // ---- sampler page
-    for (int i = 0; i < 2; ++i)
-    {
-        samplers[(size_t) i] = std::make_unique<kfui::SamplerPanel> (proc, i, openVaultFor);
-        samplerPage.addAndMakeVisible (*samplers[(size_t) i]);
-    }
+    sampler = std::make_unique<kfui::SamplerPanel> (proc, openVaultFor);
+    samplerPage.addAndMakeVisible (*sampler);
 
     // ---- fx page
     for (int i = 0; i < (int) kf::DistMode::Count; ++i) distMode.addItem (kf::distModeName ((kf::DistMode) i), i + 1);
@@ -1202,7 +1247,7 @@ void KickForgeEditor::refreshFromPatch()
     fxLock.setToggleState (p.fx.lock, juce::dontSendNotification);
     stretchCrunch.setToggleState (p.stretchCrunch, juce::dontSendNotification);
     for (int i = 0; i < kf::kMaxSlots; ++i) rows[(size_t) i]->refresh (p.slots[(size_t) i]);
-    for (auto& s : samplers) s->refresh();
+    sampler->refresh();
     wave.setData (proc.getRendered(), p);
     presetName.setButtonText (proc.getCurrentPresetName());
     if (auto r = proc.getRendered())
@@ -1282,7 +1327,7 @@ void KickForgeEditor::paint (juce::Graphics& g)
         auto col = [&] (const char* t, int w) { g.drawText (t, x, y, w, slotsHeaderArea.getHeight(), juce::Justification::centred); x += w + kfui::gap; };
         col ("", kfui::wActive); col ("PART", kfui::wRole); col ("VOLUME", kfui::wVol); col ("PITCH", kfui::wPitch);
         col ("STRETCH", kfui::wStretch); col ("FADE IN", kfui::wFin); col ("FADE OUT", kfui::wFout); col ("CURVE", kfui::wCurve);
-        col ("SMP", kfui::wBtn); col ("", kfui::wBtn); col ("L", kfui::wBtn); col ("M", kfui::wBtn); col ("S", kfui::wBtn);
+        col ("SOURCE", kfui::wSrc); col ("", kfui::wBtn); col ("L", kfui::wBtn); col ("M", kfui::wBtn); col ("S", kfui::wBtn);
     }
     else if (page == 2)
     {
@@ -1377,9 +1422,7 @@ void KickForgeEditor::resized()
 
     // ---- sampler page
     {
-        const int cw = (W - 12) / 2;
-        samplers[0]->setBounds (0, 0, cw, H);
-        samplers[1]->setBounds (cw + 12, 0, cw, H);
+        sampler->setBounds (0, 0, W, H);
     }
 
     // ---- fx page: cards in editor space for painting, controls in page space
