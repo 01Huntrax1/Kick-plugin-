@@ -26,12 +26,12 @@ const FxTypeInfo kTypes[(int) FxType::Delay] =
     { "Distortion", "Distortion", 5, { "DRIVE", "TONE", "BIAS", "PRE HP", "LEVEL", "" },
       6, { "Soft", "Hard", "Fold", "Rectify", "Asym", "Tube" } },
     { "Bit Crush",  "Distortion", 3, { "BITS", "RATE", "TONE", "", "", "" }, 0, {} },
-    { "Filter",     "Filter / EQ", 5, { "CUTOFF", "RESO", "DRIVE", "SWEEP", "SWEEP TIME", "" },
+    { "Filter",     "Legacy", 5, { "CUTOFF", "RESO", "DRIVE", "SWEEP", "SWEEP TIME", "" },
       5, { "LP 12", "LP 24", "HP 12", "BP", "Notch" } },
-    { "EQ",         "Filter / EQ", 6, { "LOW", "LOW FREQ", "MID", "MID FREQ", "MID Q", "HIGH" }, 0, {} },
-    { "Transient",  "Dynamics", 3, { "ATTACK", "SUSTAIN", "SPEED", "", "", "" }, 0, {} },
+    { "EQ",         "Legacy", 6, { "LOW", "LOW FREQ", "MID", "MID FREQ", "MID Q", "HIGH" }, 0, {} },
+    { "Transient",  "Legacy", 3, { "ATTACK", "SUSTAIN", "SPEED", "", "", "" }, 0, {} },
     { "Compressor", "Dynamics", 5, { "THRESH", "RATIO", "ATTACK", "RELEASE", "MAKEUP", "" }, 0, {} },
-    { "Comb",       "Creative", 3, { "FREQ", "FEEDBACK", "DAMP", "", "", "" }, 2, { "Positive", "Negative" } },
+    { "Comb",       "Legacy", 3, { "FREQ", "FEEDBACK", "DAMP", "", "", "" }, 2, { "Positive", "Negative" } },
     { "Clipper",    "Distortion", 2, { "DRIVE", "CEILING", "", "", "", "" }, 3, { "Tanh", "Hard", "Cubic" } },
 };
 
@@ -151,69 +151,8 @@ void fxBitCrush (const FxSlot& s, std::vector<float>& b, double sr)
     }
 }
 
-void fxFilter (const FxSlot& s, std::vector<float>& b, double sr)
-{
-    const float base = logmap (s.p[0], 20.0f, 20000.0f);
-    const float q = lin (s.p[1], 0.55f, 14.0f);
-    const float k = 1.0f / q;
-    const float drive = db2lin (lin (s.p[2], 0.0f, 24.0f));
-    const float octs = bip (s.p[3], 4.0f);
-    const float tau = logmap (s.p[4], 5.0f, 500.0f) * 0.001f * (float) sr;
-    const float decay = std::exp (-1.0f / std::max (1.0f, tau));
-    Svf f1, f2;
-    float env = 1.0f;
-    const bool sweep = std::fabs (octs) > 0.02f;
-    float g = 0.0f;
-    for (size_t i = 0; i < b.size(); ++i)
-    {
-        if (sweep || i == 0)
-        {
-            const float fc = clampf (base * std::pow (2.0f, octs * env), 15.0f, (float) sr * 0.45f);
-            g = (float) std::tan (kPi * fc / sr);
-        }
-        env *= decay;
-        float x = b[i];
-        if (drive > 1.001f) x = std::tanh (x * drive) / std::tanh (drive * 0.7f + 0.3f);
-        float lp, bp, hp;
-        f1.run (x, g, k, lp, bp, hp);
-        float y;
-        switch (s.mode)
-        {
-            case 1: { float l2, b2, h2; f2.run (lp, g, k, l2, b2, h2); y = l2; break; }
-            case 2: y = hp; break;
-            case 3: y = bp * k; break;
-            case 4: y = x - bp * k; break;
-            default: y = lp; break;
-        }
-        b[i] = y;
-    }
-}
 
-void fxEq (const FxSlot& s, std::vector<float>& b, double sr)
-{
-    Bq lo, mid, hi;
-    lo.set (Bq::Low, sr, logmap (s.p[1], 30.0f, 300.0f), bip (s.p[0], 15.0f), 0.7);
-    mid.set (Bq::Bell, sr, logmap (s.p[3], 100.0f, 8000.0f), bip (s.p[2], 15.0f), logmap (s.p[4], 0.3f, 6.0f));
-    hi.set (Bq::High, sr, 5000.0, bip (s.p[5], 15.0f), 0.7);
-    for (float& v : b) v = hi.process (mid.process (lo.process (v)));
-}
 
-void fxTransient (const FxSlot& s, std::vector<float>& b, double sr)
-{
-    const float speed = logmap (s.p[2], 0.4f, 4.0f);   // scales the follower times
-    auto coef = [&] (double ms) { return (float) std::exp (-1.0 / (ms * speed * 0.001 * sr)); };
-    const float fa = coef (0.5), fr = coef (15.0), sa = coef (20.0), sr_ = coef (120.0);
-    const float atk = bip (s.p[0], 12.0f), sus = bip (s.p[1], 12.0f);
-    float ef = 0, es = 0;
-    for (float& v : b)
-    {
-        const float ax = std::fabs (v);
-        ef = ax > ef ? fa * ef + (1 - fa) * ax : fr * ef + (1 - fr) * ax;
-        es = ax > es ? sa * es + (1 - sa) * ax : sr_ * es + (1 - sr_) * ax;
-        const float d = clampf ((ef - es) / (es + 1e-4f), -1.0f, 1.0f);
-        v *= db2lin (atk * std::max (0.0f, d) + sus * std::max (0.0f, -d));
-    }
-}
 
 void fxCompressor (const FxSlot& s, std::vector<float>& b, double sr)
 {
@@ -234,30 +173,6 @@ void fxCompressor (const FxSlot& s, std::vector<float>& b, double sr)
     }
 }
 
-void fxComb (const FxSlot& s, std::vector<float>& b, double sr)
-{
-    const float f = logmap (s.p[0], 30.0f, 1500.0f);
-    const float fb = clampf (s.p[1], 0.0f, 1.0f) * 0.95f * (s.mode == 1 ? -1.0f : 1.0f);
-    const float damp = clampf (s.p[2], 0.0f, 1.0f) * 0.9f;
-    const int cap = (int) (sr / 30.0) + 4;
-    std::vector<float> line ((size_t) cap, 0.0f);
-    const float delay = (float) (sr / f);
-    const float comp = 1.0f - std::fabs (fb) * 0.7f;
-    float lpz = 0.0f;
-    int w = 0;
-    for (float& v : b)
-    {
-        float rp = (float) w - delay;
-        while (rp < 0.0f) rp += (float) cap;
-        const int i0 = (int) rp, i1 = (i0 + 1) % cap;
-        const float fr = rp - (float) i0;
-        const float d = line[(size_t) i0] * (1.0f - fr) + line[(size_t) i1] * fr;
-        lpz = d * (1.0f - damp) + lpz * damp;
-        line[(size_t) w] = v + lpz * fb;
-        w = (w + 1) % cap;
-        v = (v + lpz * fb) * comp;
-    }
-}
 
 void fxClipper (const FxSlot& s, std::vector<float>& b, double)
 {
@@ -283,11 +198,7 @@ void runEffect (const FxSlot& s, std::vector<float>& b, double sr)
     {
         case FxType::Distortion:  fxDistortion (s, b, sr); break;
         case FxType::BitCrush:    fxBitCrush (s, b, sr); break;
-        case FxType::Filter:      fxFilter (s, b, sr); break;
-        case FxType::Eq:          fxEq (s, b, sr); break;
-        case FxType::Transient:   fxTransient (s, b, sr); break;
         case FxType::Compressor:  fxCompressor (s, b, sr); break;
-        case FxType::Comb:        fxComb (s, b, sr); break;
         case FxType::Clipper:     fxClipper (s, b, sr); break;
         default:                  fxextra::run (s, b, sr); break;
     }
@@ -331,31 +242,6 @@ std::string fxParamText (FxType t, int mode, int i, float p)
                 case 1: return fmt ("1/%.0f", (double) std::max (1l, std::lround (logmap (p, 1.0f, 32.0f))));
                 default: return p >= 0.999f ? "off" : hz (logmap (p, 800.0f, 20000.0f));
             }
-        case FxType::Filter:
-            switch (i)
-            {
-                case 0: return hz (logmap (p, 20.0f, 20000.0f));
-                case 1: return fmt ("Q %.2f", lin (p, 0.55f, 14.0f));
-                case 2: return fmt ("%.1f dB", lin (p, 0.0f, 24.0f));
-                case 3: return fmt ("%+.1f oct", bip (p, 4.0f));
-                default: return fmt ("%.0f ms", logmap (p, 5.0f, 500.0f));
-            }
-        case FxType::Eq:
-            switch (i)
-            {
-                case 0: return dbs (bip (p, 15.0f));
-                case 1: return hz (logmap (p, 30.0f, 300.0f));
-                case 2: return dbs (bip (p, 15.0f));
-                case 3: return hz (logmap (p, 100.0f, 8000.0f));
-                case 4: return fmt ("Q %.2f", logmap (p, 0.3f, 6.0f));
-                default: return dbs (bip (p, 15.0f));
-            }
-        case FxType::Transient:
-            switch (i)
-            {
-                case 0: case 1: return dbs (bip (p, 12.0f));
-                default: return fmt ("%.2fx", logmap (p, 0.4f, 4.0f));
-            }
         case FxType::Compressor:
             switch (i)
             {
@@ -364,13 +250,6 @@ std::string fxParamText (FxType t, int mode, int i, float p)
                 case 2: return fmt ("%.1f ms", logmap (p, 0.1f, 50.0f));
                 case 3: return fmt ("%.0f ms", logmap (p, 5.0f, 500.0f));
                 default: return fmt ("%.1f dB", lin (p, 0.0f, 24.0f));
-            }
-        case FxType::Comb:
-            switch (i)
-            {
-                case 0: return hz (logmap (p, 30.0f, 1500.0f));
-                case 1: return fmt ("%.0f %%", clampf (p, 0.0f, 1.0f) * 95.0);
-                default: return fmt ("%.0f %%", clampf (p, 0.0f, 1.0f) * 100.0);
             }
         case FxType::Clipper:
             return i == 0 ? fmt ("%.1f dB", lin (p, 0.0f, 24.0f)) : dbs (lin (p, -24.0f, 0.0f));
@@ -387,11 +266,12 @@ FxSlot makeFxSlot (FxType t)
     {
         case FxType::Distortion: s.p = { 0.33f, 1.0f, 0.5f, 0.0f, 0.667f, 0.5f }; break;
         case FxType::BitCrush:   s.p = { 0.45f, 0.0f, 1.0f, 0.5f, 0.5f, 0.5f }; break;
-        case FxType::Filter:     s.p = { 0.75f, 0.2f, 0.0f, 0.5f, 0.4f, 0.5f }; break;
-        case FxType::Eq:         s.p = { 0.5f, 0.35f, 0.5f, 0.45f, 0.5f, 0.5f }; break;
-        case FxType::Transient:  s.p = { 0.7f, 0.5f, 0.45f, 0.5f, 0.5f, 0.5f }; break;
+        // the old filter, EQ, transient and comb are replaced by the newer effects
+        case FxType::Filter:     return makeFxSlot (FxType::Filters);
+        case FxType::Eq:         return makeFxSlot (FxType::Equalizer);
+        case FxType::Transient:  return makeFxSlot (FxType::TransientShaper);
+        case FxType::Comb:       { FxSlot c = makeFxSlot (FxType::Filters); c.mode = 1; return c; }
         case FxType::Compressor: s.p = { 0.6f, 0.4f, 0.25f, 0.4f, 0.2f, 0.5f }; break;
-        case FxType::Comb:       s.p = { 0.3f, 0.6f, 0.3f, 0.5f, 0.5f, 0.5f }; s.mix = 0.5f; break;
         case FxType::Clipper:    s.p = { 0.25f, 1.0f, 0.5f, 0.5f, 0.5f, 0.5f }; break;
         default: fxextra::setDefaults (s); break;
     }
@@ -494,8 +374,8 @@ void randomizeRack (Rack& rack, uint32_t seed)
     rack = Rack();
     const int n = rng.irange (1, 3);
     // kick friendly picks, weighted towards the useful ones
-    static const FxType pool[] = { FxType::Distortion, FxType::Distortion, FxType::Clipper, FxType::Filter, FxType::Eq,
-                                   FxType::Transient, FxType::Compressor, FxType::Comb, FxType::BitCrush,
+    static const FxType pool[] = { FxType::Distortion, FxType::Distortion, FxType::Clipper, FxType::Filters, FxType::Finisher,
+                                   FxType::TransientShaper, FxType::Compressor, FxType::Multiband, FxType::BitCrush,
                                    FxType::Saturator, FxType::Waveshaper, FxType::Plasma };
     for (int i = 0; i < n; ++i)
     {
@@ -503,9 +383,32 @@ void randomizeRack (Rack& rack, uint32_t seed)
         const auto& info = fxTypeInfo (s.type);
         for (int k = 0; k < info.numParams; ++k) s.p[(size_t) k] = clampf (s.p[(size_t) k] + rng.range (-0.25f, 0.25f), 0.0f, 1.0f);
         if (info.numModes > 0) s.mode = rng.irange (0, info.numModes - 1);
-        if (s.type == FxType::Comb) s.mix = rng.range (0.2f, 0.5f);
         rack.add (s.type);
         rack.slots[(size_t) rack.count - 1] = s;
     }
 }
+
+std::vector<float> rackInput (const KickPatch& patch, int layer, int fxIndex, double sr)
+{
+    KickPatch p = patch;
+    const Rack& src = layer < 0 ? patch.masterRack : patch.slots[(size_t) std::max (0, layer)].rack;
+    Rack head;
+    head.count = std::min (std::max (fxIndex, 0), src.count);
+    for (int i = 0; i < head.count; ++i) head.slots[(size_t) i] = src.slots[(size_t) i];
+    std::vector<float> buf;
+    if (layer < 0)
+    {
+        p.masterRack = Rack();
+        buf = renderKick (p, sr);
+    }
+    else
+    {
+        auto& sl = p.slots[(size_t) layer];
+        sl.rack = Rack();
+        buf = renderSlot (sl, sr);
+    }
+    processRack (head, buf, sr);
+    return buf;
+}
+
 } // namespace kf

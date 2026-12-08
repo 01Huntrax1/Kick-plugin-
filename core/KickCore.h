@@ -68,6 +68,7 @@ enum class FxType : int
     Distortion = 0, BitCrush, Filter, Eq, Transient, Compressor, Comb, Clipper,
     Delay, Chorus, Flanger, Phaser, Tremolo, Reverb, Saturator, Waveshaper, Unison, Plasma,
     Granular, Warp, Filterbank, Console, Convolution, CloudSeed, Waveguide, Spectral,
+    Equalizer, Filters, TransientShaper, CurveShaper, Finisher, Multiband,
     Count
 };
 
@@ -91,6 +92,7 @@ struct FxSlot
     std::array<float, kFxParams> p { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };   // all 0..1
     float mix = 1.0f;       // 0..1 dry/wet
     float trimDb = 0.0f;    // -24..+12 on the wet signal
+    std::vector<float> data; // extra payload of some effects (Equalizer bands, Curve Shaper table, Multiband band settings, Finisher switches)
     std::string irName;     // Convolution, mode User IR: the impulse response (a Sound Vault file); only the name is serialised
     std::shared_ptr<const SampleData> ir;
 };
@@ -253,6 +255,9 @@ std::vector<float> renderSlot (const SlotParams& slot, double sampleRate);
 // Renders the full kick (layers + align + FX + auto-gain). Mono.
 std::vector<float> renderKick (const KickPatch& patch, double sampleRate,
                                RenderStats* stats = nullptr);
+
+// The signal that enters effect `fxIndex` of a rack (layer -1 = the master rack): for the graphs of the effect pages.
+std::vector<float> rackInput (const KickPatch& patch, int layer, int fxIndex, double sampleRate);
 
 // Each slot rendered on its own (post offset, pre FX), for stem export / display.
 std::vector<std::vector<float>> renderStems (const KickPatch& patch, double sampleRate);

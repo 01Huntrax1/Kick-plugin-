@@ -10,7 +10,21 @@ namespace fxextra
 constexpr int kFirst = (int) FxType::Delay;                 // first extra type
 constexpr int kCount = (int) FxType::Count - kFirst;
 
+// ---- layout of FxSlot::data of the effects that need more than six knobs
+constexpr int kEqBands = 8, kEqStride = 6;      // Equalizer: per band on, type, freq, gain, q, slope
+enum EqType { EqBell = 0, EqLowShelf, EqHighShelf, EqLowCut, EqHighCut, EqNotch };
+constexpr int kCurvePoints = 64;                // Curve Shaper: the gain curve over the whole kick (0..1, 0.5 = unchanged)
+constexpr int kCurvePresets = 8;
+constexpr int kMbData = 10;                     // Multiband: gain L/M/H (dB), up L/M/H, down L/M/H (0..1), linear phase
+                                                // Finisher: data[0] = boost bass on, data[1] = clip on; Filters: data[0] = inverted polarity
+
 const FxTypeInfo& info (FxType t);
+
+float eqResponseDb (const std::vector<float>& data, float hz, double sampleRate);                 // magnitude of all enabled bands
+std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sampleRate);            // log spaced 20 Hz .. 20 kHz
+std::vector<float> spectrumDb (const std::vector<float>& buf, double sampleRate, int points);     // log spaced 20 Hz .. 20 kHz, 0 dB = loudest
+void curvePreset (int index, std::vector<float>& table);                                           // 64 points
+const char* curvePresetName (int index);
 std::string paramText (FxType t, int mode, int param, float normalised);
 void setDefaults (FxSlot& s);
 // Impulse response of one of the generated Convolution rooms (mode 0..7), peak normalised. Also used for the factory impulses.

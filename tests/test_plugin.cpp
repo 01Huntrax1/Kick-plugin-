@@ -1,4 +1,5 @@
 // Headless processor test: MIDI -> audio, parameters <-> patch, state round trip, WAV export.
+#include "../core/KickFxExtra.h"
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
@@ -92,6 +93,16 @@ int main (int argc, char** argv)
             p.setRackIr (0, 0, irId);
         }
         ed->showRackForTest (1); shot ("convolution");
+        {   // the graphical effect pages
+            const std::pair<kf::FxType, const char*> pages[] = { { kf::FxType::Equalizer, "fx_equalizer" }, { kf::FxType::Filters, "fx_filters" },
+                { kf::FxType::TransientShaper, "fx_transient" }, { kf::FxType::CurveShaper, "fx_curve" }, { kf::FxType::Finisher, "fx_finisher" },
+                { kf::FxType::Multiband, "fx_multiband" } };
+            for (auto& pg : pages)
+            {
+                p.edit ([t = pg.first] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); k.slots[0].rack.add (t); });
+                ed->showRackForTest (0); ed->showRackForTest (1); shot (pg.second);
+            }
+        }
         ed->showRackForTest (0);
         ed->showPageForTest (0);
         ed->openOverlayForTest (0); shot ("bank");
@@ -119,6 +130,17 @@ int main (int argc, char** argv)
         CHECK (p.getPatch().slots[2].f0 == fs[3].params.f0 && p.getPatch().slots[2].decayMs == fs[3].params.decayMs, "synth sound settings applied");
         CHECK (p.saveUserSynthSound ("Test Sound", 2), "user synth sound saved");
         bool listed = false;
+        {   // curve shapes: save, list, load, delete
+            std::vector<float> t ((size_t) kf::fxextra::kCurvePoints), back;
+            for (size_t i = 0; i < t.size(); ++i) t[i] = (float) i / (float) (t.size() - 1);
+            CHECK (p.saveUserShape ("Test Shape", t), "shape saved");
+            bool found = false;
+            for (auto& n : p.listUserShapes()) found = found || n == "Test Shape";
+            CHECK (found, "shape listed");
+            CHECK (p.loadUserShape ("Test Shape", back) && back.size() == t.size() && std::fabs (back[10] - t[10]) < 1e-3f, "shape loads back");
+            CHECK (! p.saveUserShape ("Bad", { 0.5f }), "wrong sized shape refused");
+            CHECK (p.deleteUserShape ("Test Shape"), "shape deleted");
+        }
         for (auto& n : p.listUserSynthSounds()) listed = listed || n == "Test Sound";
         CHECK (listed, "user synth sound listed");
         kf::SlotParams back;

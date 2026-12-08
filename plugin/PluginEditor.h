@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "FxViews.h"
 #include "njo/NjoTheme.h"
 
 #include <array>
@@ -209,8 +210,15 @@ private:
     void addKnob (Knob&, std::function<void (kf::FxSlot&, float)> set, double lo, double hi, double step);
     void showAddMenu();
     void edit (std::function<void (kf::Rack&)> fn, bool undoable = true);
+    juce::Component* customPage (int type);          // the graphical page of an effect, nullptr for the plain knob pages
+    void computeSignals();                           // what enters / leaves the selected effect, for the graphs
 
     CetanuProcessor& proc;
+    kfui::FxContext ctx;
+    std::unique_ptr<kfui::EqPanel> eqPanel;
+    std::unique_ptr<kfui::MultibandPanel> mbPanel;
+    std::unique_ptr<kfui::ShaperPanel> shaperPanel;
+    std::unique_ptr<kfui::GraphPanel> filtersPanel, transientPanel, finisherPanel;
     int layer = 0, sel = 0;
     int shownType = -1;
     bool updating = false;

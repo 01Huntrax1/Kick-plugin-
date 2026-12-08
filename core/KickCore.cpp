@@ -1074,6 +1074,11 @@ std::string serializePatch (const KickPatch& p)
         o << "R " << j << " type=" << (int) x.type << " on=" << x.on << " mode=" << x.mode << " mix=" << x.mix << " trim=" << x.trimDb;
         for (int k = 0; k < kFxParams; ++k) o << " p" << k << "=" << x.p[(size_t) k];
         if (! x.irName.empty()) o << " ir=" << encodeToken (x.irName);
+        if (! x.data.empty())
+        {
+            o << " d=";
+            for (size_t di = 0; di < x.data.size(); ++di) o << (di ? "," : "") << x.data[di];
+        }
         o << "\n";
     }
     for (int i = 0; i < kMaxSlots; ++i)
@@ -1086,6 +1091,11 @@ std::string serializePatch (const KickPatch& p)
               << " mix=" << x.mix << " trim=" << x.trimDb;
             for (int k = 0; k < kFxParams; ++k) o << " p" << k << "=" << x.p[(size_t) k];
             if (! x.irName.empty()) o << " ir=" << encodeToken (x.irName);
+            if (! x.data.empty())
+            {
+                o << " d=";
+                for (size_t di = 0; di < x.data.size(); ++di) o << (di ? "," : "") << x.data[di];
+            }
             o << "\n";
         }
     }
@@ -1219,6 +1229,13 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 if (k == "type") x.type = (FxType) std::min (std::max (iv, 0), (int) FxType::Count - 1);
                 else if (k == "on") x.on = iv != 0;
                 else if (k == "ir") x.irName = decodeToken (v);
+                else if (k == "d")
+                {
+                    x.data.clear();
+                    std::stringstream ds (v);
+                    std::string tok;
+                    while (std::getline (ds, tok, ',') && x.data.size() < 256) x.data.push_back (std::strtof (tok.c_str(), nullptr));
+                }
                 else if (k == "mode") x.mode = std::min (std::max (iv, 0), 11);
                 else if (k == "mix") x.mix = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "trim") x.trimDb = clampf ((float) d, -24.0f, 12.0f);
@@ -1254,6 +1271,59 @@ bool deserializePatch (const std::string& text, KickPatch& p)
             }
         }
     }
+    // racks saved before the newer filter, EQ, transient and comb: carry them over to the new effects
+    auto migrate = [] (Rack& rk)
+    {
+        for (int i = 0; i < rk.count; ++i)
+        {
+            FxSlot& x = rk.slots[(size_t) i];
+            const FxSlot old = x;
+            auto lg = [] (float v, float lo, float hi) { return lo * std::pow (hi / lo, clampf (v, 0.0f, 1.0f)); };
+            auto inv = [] (float hz, float lo, float hi) { return clampf (std::log (hz / lo) / std::log (hi / lo), 0.0f, 1.0f); };
+            if (old.type == FxType::Filter)
+            {
+                x = makeFxSlot (FxType::Filters);
+                x.on = old.on; x.mix = old.mix; x.trimDb = old.trimDb;
+                for (int k = 0; k < 5; ++k) x.p[(size_t) k] = old.p[(size_t) k];
+                static const int mode[5] = { 3, 3, 4, 5, 2 };
+                static const float slope[5] = { 1.0f / 3.0f, 1.0f, 1.0f / 3.0f, 0.0f, 0.0f };
+                const int m = std::min (std::max (old.mode, 0), 4);
+                x.mode = mode[m]; x.p[5] = slope[m];
+            }
+            else if (old.type == FxType::Eq)
+            {
+                x = makeFxSlot (FxType::Equalizer);
+                x.on = old.on; x.mix = old.mix; x.trimDb = old.trimDb;
+                auto set = [&] (int band, float type, float f, float g, float q)
+                {
+                    float* b = &x.data[(size_t) band * 6];
+                    b[0] = 1; b[1] = type; b[2] = f; b[3] = g; b[4] = q; b[5] = 0;
+                };
+                set (0, 1, lg (old.p[1], 30.0f, 300.0f), (old.p[0] * 2.0f - 1.0f) * 15.0f, 0.7f);
+                set (1, 0, lg (old.p[3], 100.0f, 8000.0f), (old.p[2] * 2.0f - 1.0f) * 15.0f, lg (old.p[4], 0.3f, 6.0f));
+                set (2, 2, 5000.0f, (old.p[5] * 2.0f - 1.0f) * 15.0f, 0.7f);
+                x.data[3 * 6] = 0.0f;
+            }
+            else if (old.type == FxType::Transient)
+            {
+                x = makeFxSlot (FxType::TransientShaper);
+                x.on = old.on; x.mix = old.mix; x.trimDb = old.trimDb;
+                const float a = old.p[0] * 2.0f - 1.0f;
+                x.p[0] = std::max (0.0f, a); x.p[1] = std::max (0.0f, -a) * 0.6f; x.p[2] = old.p[2];
+            }
+            else if (old.type == FxType::Comb)
+            {
+                x = makeFxSlot (FxType::Filters);
+                x.on = old.on; x.mix = old.mix; x.trimDb = old.trimDb;
+                x.mode = 1;
+                x.p[0] = inv (lg (old.p[0], 30.0f, 1500.0f), 20.0f, 20000.0f);
+                x.p[1] = old.p[1]; x.p[2] = 0.0f;
+                x.data = { old.mode == 1 ? 1.0f : 0.0f };
+            }
+        }
+    };
+    for (auto& sl : r.slots) migrate (sl.rack);
+    migrate (r.masterRack);
     p = r;
     return true;
 }

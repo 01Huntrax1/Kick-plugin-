@@ -109,6 +109,22 @@ const XType kX[kCount] =
       { { "AMOUNT", 'p', 0, 0, "", 0.5f }, { "TILT", 'l', -100, 100, "%", 0.5f }, { "SHIFT", 'l', -12, 12, "st", 0.5f },
         { "LO CUT", 'p', 0, 0, "", 0.0f }, { "HI CUT", 'p', 0, 0, "", 0.0f }, { "FLOOR", 'p', 0, 0, "", 0.0f } },
       5, { "Shape", "Freeze", "Gate", "Robot", "Whisper" }, 1.0f },
+    { "Equalizer", "Filter / EQ", 0, {}, 0, {}, 1.0f },
+    { "Filters", "Filter / EQ", 6,
+      { { "CUTOFF", 'h', 20, 20000, "", 0.55f }, { "RESO", 'p', 0, 0, "", 0.3f }, { "DRIVE", 'p', 0, 0, "", 0.2f },
+        { "SWEEP", 'l', -4, 4, "oct", 0.5f }, { "SWEEP TIME", 'm', 5, 500, "", 0.4f }, { "SLOPE", 'p', 0, 0, "", 0.34f } },
+      6, { "Phaser", "Comb", "Notch", "LP", "HP", "Band" }, 1.0f },
+    { "Transient Shaper", "Dynamics", 3,
+      { { "ATTACK", 'p', 0, 0, "", 0.4f }, { "DUCK", 'p', 0, 0, "", 0.0f }, { "SPEED", 'p', 0, 0, "", 0.5f }, {}, {}, {} },
+      0, {}, 1.0f },
+    { "Curve Shaper", "Dynamics", 1, { { "AMOUNT", 'p', 0, 0, "", 1.0f }, {}, {}, {}, {}, {} }, 0, {}, 1.0f },
+    { "Finisher", "Dynamics", 3,
+      { { "BASS FREQ", 'h', 20, 200, "", 0.477f }, { "BASS BOOST", 'd', -12, 12, "", 0.625f }, { "CLIP", 'p', 0, 0, "", 0.2f }, {}, {}, {} },
+      0, {}, 1.0f },
+    { "Multiband", "Dynamics", 4,
+      { { "DEPTH", 'p', 0, 0, "", 0.35f }, { "TIME", 'p', 0, 0, "", 1.0f }, { "X-LOW", 'h', 40, 400, "", 0.477f },
+        { "X-HIGH", 'h', 1000, 10000, "", 0.398f }, {}, {} },
+      0, {}, 1.0f },
 };
 
 // the 16 trance gate patterns of the tremolo (# open, + 45 %, . closed)
@@ -1161,8 +1177,441 @@ void fxSpectral (const FxSlot& s, const Param& P, std::vector<float>& b, double 
         b[(size_t) i] = y;
     }
 }
+
+
+// ============================================================ the newer set ==
+double dataOr (const FxSlot& s, size_t i, double def) { return i < s.data.size() ? (double) s.data[i] : def; }
+
+// general biquad (RBJ) for the equalizer, the finisher and the multiband crossovers
+struct Sec
+{
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+    float process (float x)
+    {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return (float) y;
+    }
+    double mag (double w) const
+    {
+        const Cx e1 = std::polar (1.0, -w), e2 = std::polar (1.0, -2.0 * w);
+        return std::abs ((b0 + b1 * e1 + b2 * e2) / (1.0 + a1 * e1 + a2 * e2));
+    }
+};
+
+enum Kind { kPeak, kLowShelf, kHighShelf, kLowPass, kHighPass, kNotch, kLowPass1, kHighPass1 };
+
+Sec makeSec (int kind, double sr, double f, double gainDb, double q)
+{
+    f = std::min (std::max (f, 8.0), sr * 0.49);
+    q = std::max (q, 0.1);
+    Sec s;
+    if (kind == kLowPass1 || kind == kHighPass1)
+    {
+        const double K = std::tan (kPi * f / sr);
+        const double a = (K - 1.0) / (K + 1.0);
+        if (kind == kLowPass1) { s.b0 = K / (1.0 + K); s.b1 = s.b0; }
+        else { s.b0 = 1.0 / (1.0 + K); s.b1 = -s.b0; }
+        s.a1 = a;
+        return s;
+    }
+    const double w0 = 2.0 * kPi * f / sr, cw = std::cos (w0), sw = std::sin (w0);
+    const double A = std::pow (10.0, gainDb / 40.0), al = sw / (2.0 * q);
+    double B0, B1, B2, A0, A1, A2;
+    switch (kind)
+    {
+        case kLowShelf:
+        {
+            const double sq = 2.0 * std::sqrt (A) * al;
+            B0 = A * ((A + 1) - (A - 1) * cw + sq); B1 = 2 * A * ((A - 1) - (A + 1) * cw); B2 = A * ((A + 1) - (A - 1) * cw - sq);
+            A0 = (A + 1) + (A - 1) * cw + sq; A1 = -2 * ((A - 1) + (A + 1) * cw); A2 = (A + 1) + (A - 1) * cw - sq; break;
+        }
+        case kHighShelf:
+        {
+            const double sq = 2.0 * std::sqrt (A) * al;
+            B0 = A * ((A + 1) + (A - 1) * cw + sq); B1 = -2 * A * ((A - 1) + (A + 1) * cw); B2 = A * ((A + 1) + (A - 1) * cw - sq);
+            A0 = (A + 1) - (A - 1) * cw + sq; A1 = 2 * ((A - 1) - (A + 1) * cw); A2 = (A + 1) - (A - 1) * cw - sq; break;
+        }
+        case kLowPass:  B0 = (1 - cw) / 2; B1 = 1 - cw; B2 = (1 - cw) / 2; A0 = 1 + al; A1 = -2 * cw; A2 = 1 - al; break;
+        case kHighPass: B0 = (1 + cw) / 2; B1 = -(1 + cw); B2 = (1 + cw) / 2; A0 = 1 + al; A1 = -2 * cw; A2 = 1 - al; break;
+        case kNotch:    B0 = 1; B1 = -2 * cw; B2 = 1; A0 = 1 + al; A1 = -2 * cw; A2 = 1 - al; break;
+        default:        B0 = 1 + al * A; B1 = -2 * cw; B2 = 1 - al * A; A0 = 1 + al / A; A1 = -2 * cw; A2 = 1 - al / A; break;
+    }
+    s.b0 = B0 / A0; s.b1 = B1 / A0; s.b2 = B2 / A0; s.a1 = A1 / A0; s.a2 = A2 / A0;
+    return s;
+}
+
+// the sections of one equalizer band (cuts can be 6, 12, 18 or 24 dB per octave)
+void bandSections (const float* b, double sr, std::vector<Sec>& out)
+{
+    const int type = (int) std::lround (b[1]);
+    const double f = b[2], g = b[3], q = b[4];
+    const int slope = (int) std::lround (b[5]);               // 0 auto (12), 1 = 6, 2 = 12, 3 = 18, 4 = 24 dB
+    const int poles = slope <= 0 ? 2 : (slope == 1 ? 1 : (slope == 2 ? 2 : (slope == 3 ? 3 : 4)));
+    switch (type)
+    {
+        case EqLowShelf:  out.push_back (makeSec (kLowShelf, sr, f, g, q)); break;
+        case EqHighShelf: out.push_back (makeSec (kHighShelf, sr, f, g, q)); break;
+        case EqNotch:     out.push_back (makeSec (kNotch, sr, f, 0.0, q)); break;
+        case EqLowCut: case EqHighCut:
+        {
+            const bool hp = type == EqLowCut;
+            const int k2 = hp ? kHighPass : kLowPass, k1 = hp ? kHighPass1 : kLowPass1;
+            if (poles == 1) out.push_back (makeSec (k1, sr, f, 0.0, 1.0));
+            else if (poles == 2) out.push_back (makeSec (k2, sr, f, 0.0, q));
+            else if (poles == 3) { out.push_back (makeSec (k1, sr, f, 0.0, 1.0)); out.push_back (makeSec (k2, sr, f, 0.0, 1.0)); }
+            else { out.push_back (makeSec (k2, sr, f, 0.0, 0.5412)); out.push_back (makeSec (k2, sr, f, 0.0, 1.3066 * q / 0.7071)); }
+            break;
+        }
+        default: out.push_back (makeSec (kPeak, sr, f, g, q)); break;
+    }
+}
+
+std::vector<float> eqData (const std::vector<float>& d)
+{
+    std::vector<float> v = d;
+    v.resize ((size_t) kEqBands * kEqStride, 0.0f);
+    return v;
+}
+
+void fxEqualizer (const FxSlot& s, const Param&, std::vector<float>& b, double sr)
+{
+    const auto d = eqData (s.data);
+    std::vector<Sec> secs;
+    for (int i = 0; i < kEqBands; ++i)
+        if (d[(size_t) (i * kEqStride)] > 0.5f) bandSections (&d[(size_t) (i * kEqStride)], sr, secs);
+    if (secs.empty()) return;
+    for (auto& v : b) { float y = v; for (auto& sc : secs) y = sc.process (y); v = y; }
+}
+
+// ---- filters
+struct TptOne
+{
+    float z = 0.0f;
+    float lp (float x, float g) { const float G = g / (1.0f + g); const float v = (x - z) * G; const float y = v + z; z = y + v; return y; }
+};
+
+void fxFilters (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const float base = P (0), reso = P (1), driveDb = P (2) * 24.0f, octs = P (3);
+    const float tau = P (4) * 0.001f * (float) sr;
+    const float decay = std::exp (-1.0f / std::max (1.0f, tau));
+    const float q = 0.55f + reso * 13.45f, k = 1.0f / q;
+    const int slopeIdx = (int) std::lround (clampf (s.p[5], 0.0f, 1.0f) * 3.0f);    // 0..3
+    const int notches = 1 + (int) std::lround (clampf (s.p[5], 0.0f, 1.0f) * 5.0f); // 1..6
+    const bool inv = dataOr (s, 0, 0.0) > 0.5;
+    const float pre = db2lin (driveDb), post = driveDb > 0.1f ? 1.0f / std::tanh (std::min (pre, 6.0f) * 0.7f + 0.3f) : 1.0f;
+    const bool sweep = std::fabs (octs) > 0.02f;
+    float env = 1.0f, g = 0.0f;
+    struct Stage { float s1 = 0, s2 = 0; };
+    Stage st[4]; TptOne one[13];
+    float fbS = 0.0f, lpz = 0.0f;
+    std::vector<float> line;
+    int w = 0, cap = 0;
+    float delay = 0.0f;
+    if (s.mode == 1)
+    {
+        cap = (int) (sr / 20.0) + 4; line.assign ((size_t) cap, 0.0f);
+        delay = (float) (sr / clampf (base, 20.0f, (float) sr * 0.25f));
+    }
+    auto svf = [&] (Stage& t, float x, float& lp, float& bp, float& hp)
+    {
+        const float a1 = 1.0f / (1.0f + g * (g + k));
+        hp = (x - (g + k) * t.s1 - t.s2) * a1;
+        bp = g * hp + t.s1;
+        t.s1 = g * hp + bp;
+        lp = g * bp + t.s2;
+        t.s2 = g * bp + lp;
+    };
+    for (size_t i = 0; i < b.size(); ++i)
+    {
+        if (sweep || i == 0)
+        {
+            const float fc = clampf (base * std::pow (2.0f, octs * env), 15.0f, (float) sr * 0.45f);
+            g = (float) std::tan (kPi * fc / sr);
+        }
+        env *= decay;
+        float x = b[i];
+        if (driveDb > 0.1f) x = std::tanh (x * pre) * post;
+        float y = x;
+        switch (s.mode)
+        {
+            case 0:   // phaser: 2 x notches first order all passes, so `notches` notches
+            {
+                float v = x + fbS * reso * 0.9f;
+                for (int n = 0; n < notches * 2; ++n) v = one[n].lp (v, g) * 2.0f - v;
+                fbS = v;
+                y = 0.5f * (x + v);
+                break;
+            }
+            case 1:   // comb
+            {
+                float rp = (float) w - delay;
+                while (rp < 0.0f) rp += (float) cap;
+                const int i0 = (int) rp, i1 = (i0 + 1) % cap;
+                const float fr = rp - (float) i0;
+                const float d = line[(size_t) i0] * (1.0f - fr) + line[(size_t) i1] * fr;
+                lpz = d * 0.8f + lpz * 0.2f;
+                const float fbv = lpz * reso * 0.95f * (inv ? -1.0f : 1.0f);
+                line[(size_t) w] = x + fbv;
+                w = (w + 1) % cap;
+                y = (x + fbv) * (1.0f - reso * 0.6f);
+                break;
+            }
+            case 2:   // notch, slope = number of stages
+                for (int n = 0; n <= slopeIdx; ++n) { float l, bp, h; svf (st[n], y, l, bp, h); y = y - bp * k; }
+                break;
+            case 3:   // low pass, 6 / 12 / 18 / 24 dB
+            {
+                float l, bp, h;
+                if (slopeIdx == 0) y = one[0].lp (y, g);
+                else if (slopeIdx == 1) { svf (st[0], y, l, bp, h); y = l; }
+                else if (slopeIdx == 2) { y = one[0].lp (y, g); svf (st[0], y, l, bp, h); y = l; }
+                else { svf (st[0], y, l, bp, h); y = l; svf (st[1], y, l, bp, h); y = l; }
+                break;
+            }
+            case 4:   // high pass
+            {
+                float l, bp, h;
+                if (slopeIdx == 0) y = y - one[0].lp (y, g);
+                else if (slopeIdx == 1) { svf (st[0], y, l, bp, h); y = h; }
+                else if (slopeIdx == 2) { y = y - one[0].lp (y, g); svf (st[0], y, l, bp, h); y = h; }
+                else { svf (st[0], y, l, bp, h); y = h; svf (st[1], y, l, bp, h); y = h; }
+                break;
+            }
+            default:  // band pass
+                for (int n = 0; n <= slopeIdx; ++n) { float l, bp, h; svf (st[n], y, l, bp, h); y = bp * k; }
+                break;
+        }
+        b[i] = (inv && s.mode != 1) ? -y : y;
+    }
+}
+
+// ---- transient shaper
+void fxTransientShaper (const FxSlot&, const Param& P, std::vector<float>& b, double sr)
+{
+    const float speed = 0.4f * std::pow (10.0f, P.n (2));
+    auto coef = [&] (double ms) { return (float) std::exp (-1.0 / (ms * speed * 0.001 * sr)); };
+    const float fa = coef (0.5), fr = coef (15.0), sa = coef (20.0), sr_ = coef (120.0);
+    const float atk = P (0) * 12.0f, duck = P (1) * 20.0f;
+    float ef = 0, es = 0;
+    for (float& v : b)
+    {
+        const float ax = std::fabs (v);
+        ef = ax > ef ? fa * ef + (1 - fa) * ax : fr * ef + (1 - fr) * ax;
+        es = ax > es ? sa * es + (1 - sa) * ax : sr_ * es + (1 - sr_) * ax;
+        const float d = clampf ((ef - es) / (es + 1e-4f), -1.0f, 1.0f);
+        v *= db2lin ((atk - duck) * std::max (0.0f, d));
+    }
+}
+
+// ---- curve shaper
+void fxCurveShaper (const FxSlot& s, const Param& P, std::vector<float>& b, double)
+{
+    const float amount = P (0);
+    const int N = (int) b.size();
+    if (N < 2) return;
+    for (int i = 0; i < N; ++i)
+    {
+        const float pos = (float) i / (float) (N - 1) * (float) (kCurvePoints - 1);
+        const int i0 = std::min ((int) pos, kCurvePoints - 2);
+        const float f = pos - (float) i0;
+        const float a = i0 < (int) s.data.size() ? s.data[(size_t) i0] : 0.5f;
+        const float c = i0 + 1 < (int) s.data.size() ? s.data[(size_t) i0 + 1] : 0.5f;
+        const float gain = 2.0f * clampf (a + (c - a) * f, 0.0f, 1.0f);
+        b[(size_t) i] *= 1.0f + amount * (gain - 1.0f);
+    }
+}
+
+// ---- finisher: bass boost and clipper
+void fxFinisher (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const float freq = P (0), boostDb = P (1), clip = P (2);
+    if (dataOr (s, 0, 1.0) > 0.5 && std::fabs (boostDb) > 0.01f)
+    {
+        Sec sh = makeSec (kLowShelf, sr, freq, boostDb, 0.707);
+        for (auto& v : b) v = sh.process (v);
+    }
+    if (dataOr (s, 1, 1.0) > 0.5 && clip > 0.001f)
+    {
+        float pk = 0.0f;
+        for (float v : b) pk = std::max (pk, std::fabs (v));
+        if (pk < 1e-6f) return;
+        const float ceiling = pk * (1.0f - 0.85f * clip);
+        const float makeup = pk / ceiling;
+        for (auto& v : b) v = clampf (v, -ceiling, ceiling) * makeup;
+    }
+}
+
+// ---- multiband upward / downward compressor
+void fxMultiband (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const float depth = P (0), time = P (1);
+    const float xl = P (2), xh = std::max (P (3), P (2) * 1.5f);
+    const float gain[3] = { (float) dataOr (s, 0, 0.0), (float) dataOr (s, 1, 0.0), (float) dataOr (s, 2, 0.0) };
+    const float up[3] = { (float) dataOr (s, 3, 1.0), (float) dataOr (s, 4, 1.0), (float) dataOr (s, 5, 1.0) };
+    const float dn[3] = { (float) dataOr (s, 6, 1.0), (float) dataOr (s, 7, 1.0), (float) dataOr (s, 8, 1.0) };
+    const bool linear = dataOr (s, 9, 0.0) > 0.5;
+    const int N = (int) b.size();
+    std::vector<float> band[3];
+    for (auto& v : band) v.assign ((size_t) N, 0.0f);
+    if (linear)
+    {
+        size_t sz = 1;
+        while (sz < (size_t) N + 16) sz <<= 1;
+        std::vector<Cx> X (sz);
+        for (int i = 0; i < N; ++i) X[(size_t) i] = b[(size_t) i];
+        fft (X, false);
+        std::vector<Cx> L (sz), M (sz), H (sz);
+        for (size_t k = 0; k < sz; ++k)
+        {
+            const double f = (double) std::min (k, sz - k) * sr / (double) sz;
+            const double a = std::pow (f / xl, 4.0), c = std::pow (f / xh, 4.0);
+            const double wl = 1.0 / (1.0 + a), wh = c / (1.0 + c);
+            L[k] = X[k] * wl; H[k] = X[k] * wh; M[k] = X[k] * std::max (0.0, 1.0 - wl - wh);
+        }
+        fft (L, true); fft (M, true); fft (H, true);
+        for (int i = 0; i < N; ++i) { band[0][(size_t) i] = (float) L[(size_t) i].real(); band[1][(size_t) i] = (float) M[(size_t) i].real(); band[2][(size_t) i] = (float) H[(size_t) i].real(); }
+    }
+    else
+    {
+        Sec l1 = makeSec (kLowPass, sr, xl, 0, 0.7071), l2 = l1, h1 = makeSec (kHighPass, sr, xh, 0, 0.7071), h2 = h1;
+        for (int i = 0; i < N; ++i)
+        {
+            const float x = b[(size_t) i];
+            const float lo = l2.process (l1.process (x)), hi = h2.process (h1.process (x));
+            band[0][(size_t) i] = lo; band[2][(size_t) i] = hi; band[1][(size_t) i] = x - lo - hi;
+        }
+    }
+    const float tR = 0.010f + 0.190f * time, tA = std::max (0.0005f, tR / 8.0f);
+    const float ca = std::exp (-1.0f / (tA * (float) sr)), cr = std::exp (-1.0f / (tR * (float) sr));
+    std::fill (b.begin(), b.end(), 0.0f);
+    for (int bd = 0; bd < 3; ++bd)
+    {
+        auto& v = band[bd];
+        float pk = 1e-9f;
+        for (float x : v) pk = std::max (pk, std::fabs (x));
+        const float peakDb = 20.0f * std::log10 (pk);
+        const float thD = peakDb - 10.0f, thU = peakDb - 32.0f;
+        const float rD = 1.0f - 1.0f / (1.0f + dn[bd] * 6.0f), rU = 1.0f - 1.0f / (1.0f + up[bd] * 3.0f);
+        const float bandGain = db2lin (gain[bd]);
+        float env = 0.0f;
+        for (int i = 0; i < N; ++i)
+        {
+            const float ax = std::fabs (v[(size_t) i]);
+            env = ax > env ? ca * env + (1.0f - ca) * ax : cr * env + (1.0f - cr) * ax;
+            const float L = 20.0f * std::log10 (std::max (env, 1e-7f));
+            float g = 0.0f;
+            if (L > thD) g -= (L - thD) * rD;
+            else if (L < thU && L > peakDb - 70.0f) g += std::min (18.0f, (thU - L) * rU);
+            b[(size_t) i] += v[(size_t) i] * db2lin (g * depth) * bandGain;
+        }
+    }
+}
+
 } // namespace
 
+// ---- helpers for the pages (graphs)
+float eqResponseDb (const std::vector<float>& data, float hz, double sr)
+{
+    const auto d = eqData (data);
+    const double w = 2.0 * kPi * std::min ((double) hz, sr * 0.49) / sr;
+    double m = 1.0;
+    std::vector<Sec> secs;
+    for (int i = 0; i < kEqBands; ++i)
+        if (d[(size_t) (i * kEqStride)] > 0.5f) bandSections (&d[(size_t) (i * kEqStride)], sr, secs);
+    for (auto& sc : secs) m *= sc.mag (w);
+    return (float) (20.0 * std::log10 (std::max (m, 1e-6)));
+}
+
+std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sr)
+{
+    std::vector<float> out ((size_t) std::max (points, 2));
+    const double base = val (kX[(int) FxType::Filters - kFirst].p[0], s.p[0]);
+    const double reso = clampf (s.p[1], 0.0f, 1.0f), q = 0.55 + reso * 13.45, k = 1.0 / q;
+    const int slopeIdx = (int) std::lround (clampf (s.p[5], 0.0f, 1.0f) * 3.0f);
+    const int notches = 1 + (int) std::lround (clampf (s.p[5], 0.0f, 1.0f) * 5.0f);
+    const double g = std::tan (kPi * std::min (base, sr * 0.45) / sr);
+    for (size_t i = 0; i < out.size(); ++i)
+    {
+        const double f = 20.0 * std::pow (1000.0, (double) i / (double) (out.size() - 1));
+        const double w = 2.0 * kPi * std::min (f, sr * 0.49) / sr;
+        const Cx sv (0.0, std::tan (w / 2.0) / g);       // normalised analogue frequency
+        const Cx den2 = 1.0 + k * sv + sv * sv, den1 = 1.0 + sv;
+        Cx h (1.0, 0.0);
+        switch (s.mode)
+        {
+            case 0: { const Cx ap = (1.0 - sv) / (1.0 + sv); Cx a (1.0, 0.0); for (int n = 0; n < notches * 2; ++n) a *= ap; h = 0.5 * (1.0 + a); break; }
+            case 1:
+            {
+                const double D = sr / std::min (std::max (base, 20.0), sr * 0.25), fb = reso * 0.95;
+                h = (1.0 - 0.6 * reso) / (1.0 - fb * 0.9 * std::polar (1.0, -w * D));
+                break;
+            }
+            case 2: for (int n = 0; n <= slopeIdx; ++n) h *= (1.0 + sv * sv) / den2; break;
+            case 3: h = slopeIdx == 0 ? 1.0 / den1 : (slopeIdx == 1 ? 1.0 / den2 : (slopeIdx == 2 ? 1.0 / (den1 * den2) : 1.0 / (den2 * den2))); break;
+            case 4: h = slopeIdx == 0 ? sv / den1 : (slopeIdx == 1 ? sv * sv / den2 : (slopeIdx == 2 ? sv / den1 * sv * sv / den2 : (sv * sv / den2) * (sv * sv / den2))); break;
+            default: for (int n = 0; n <= slopeIdx; ++n) h *= (k * sv) / den2; break;
+        }
+        out[i] = (float) clampf ((float) (20.0 * std::log10 (std::max (std::abs (h), 1e-5))), -48.0f, 24.0f);
+    }
+    return out;
+}
+
+std::vector<float> spectrumDb (const std::vector<float>& buf, double sr, int points)
+{
+    std::vector<float> out ((size_t) std::max (points, 2), -90.0f);
+    const size_t N = std::min<size_t> (buf.size(), 1u << 16);
+    if (N < 32) return out;
+    size_t sz = 1024;
+    while (sz < N) sz <<= 1;
+    std::vector<Cx> X (sz);
+    for (size_t i = 0; i < N; ++i) X[i] = (double) buf[i] * (0.5 - 0.5 * std::cos (2.0 * kPi * (double) i / (double) (N - 1)));
+    fft (X, false);
+    const double binHz = sr / (double) sz;
+    const double ratio = std::pow (1000.0, 1.0 / (double) (out.size() - 1));
+    float peak = -200.0f;
+    for (size_t p = 0; p < out.size(); ++p)
+    {
+        const double f = 20.0 * std::pow (1000.0, (double) p / (double) (out.size() - 1));
+        const double lo = f / std::sqrt (ratio) / binHz, hi = f * std::sqrt (ratio) / binHz;
+        const size_t k0 = (size_t) std::max (1.0, std::floor (lo)), k1 = std::min (sz / 2, (size_t) std::max (std::ceil (hi), (double) k0));
+        double pw = 0.0;
+        for (size_t k = k0; k <= k1; ++k) pw += std::norm (X[k]);
+        pw /= (double) (k1 - k0 + 1);
+        out[p] = (float) (10.0 * std::log10 (std::max (pw, 1e-20)));
+        peak = std::max (peak, out[p]);
+    }
+    for (auto& v : out) v = std::max (-90.0f, v - peak);
+    return out;
+}
+
+const char* const kCurveNames[kCurvePresets] = { "Flat", "Punch", "Soft attack", "Pump", "Fade out", "Gate half", "Scoop", "Stutter" };
+const char* curvePresetName (int i) { return kCurveNames[std::min (std::max (i, 0), kCurvePresets - 1)]; }
+
+void curvePreset (int index, std::vector<float>& t)
+{
+    t.assign ((size_t) kCurvePoints, 0.5f);
+    auto smooth = [] (float a, float b, float x) { const float u = clampf ((x - a) / (b - a), 0.0f, 1.0f); return u * u * (3.0f - 2.0f * u); };
+    for (int i = 0; i < kCurvePoints; ++i)
+    {
+        const float x = (float) i / (float) (kCurvePoints - 1);
+        float g = 1.0f;
+        switch (index)
+        {
+            case 1: g = 0.8f + 0.8f * std::exp (-x / 0.06f); break;
+            case 2: g = 0.2f + 0.8f * smooth (0.0f, 0.08f, x); break;
+            case 3: g = 0.35f + 0.65f * smooth (0.0f, 0.5f, x); break;
+            case 4: g = 1.0f - 0.85f * std::pow (x, 1.5f); break;
+            case 5: g = 1.0f - smooth (0.46f, 0.52f, x); break;
+            case 6: g = 1.0f - 0.7f * std::pow (std::sin ((float) kPi * x), 2.0f); break;
+            case 7: g = 0.4f + 0.6f * smooth (-0.15f, 0.15f, std::sin (kTwoPi * 6.0f * x)); break;
+            default: break;
+        }
+        t[(size_t) i] = clampf (g * 0.5f, 0.0f, 1.0f);
+    }
+}
 // ------------------------------------------------------------------ public --
 const FxTypeInfo& info (FxType t)
 {
@@ -1191,6 +1640,13 @@ std::string paramText (FxType t, int mode, int i, float n)
     const PS& p = x.p[(size_t) i];
     const float v = val (p, n);
     if (t == FxType::Tremolo && mode == 5 && i == 2) return kGateNames[std::min (15, (int) (clampf (n, 0.0f, 1.0f) * 15.999f))];
+    if (t == FxType::Filters && i == 5)
+    {
+        if (mode == 1) return "-";
+        if (mode == 0) return fmt ("%.0f", (double) (1 + std::lround (clampf (n, 0.0f, 1.0f) * 5.0f)));
+        static const char* const sl[4] = { "6 dB", "12 dB", "18 dB", "24 dB" };
+        return sl[std::lround (clampf (n, 0.0f, 1.0f) * 3.0f)];
+    }
     if (t == FxType::Unison && i == 0) return fmt ("%.0f", (double) std::lround (v));
     switch (p.kind)
     {
@@ -1219,6 +1675,24 @@ void setDefaults (FxSlot& s)
     for (int i = 0; i < kFxParams; ++i) s.p[(size_t) i] = i < x.n ? x.p[(size_t) i].def : 0.5f;
     s.mix = x.mix;
     s.mode = 0;
+    s.data.clear();
+    switch (s.type)
+    {
+        case FxType::Equalizer:
+        {
+            s.data.assign ((size_t) kEqBands * kEqStride, 0.0f);
+            static const float def[4][kEqStride] = { { 1, EqLowShelf, 80, 0, 0.707f, 0 }, { 1, EqBell, 400, 0, 1.0f, 0 },
+                                                      { 1, EqBell, 2500, 0, 1.0f, 0 }, { 1, EqHighShelf, 8000, 0, 0.707f, 0 } };
+            for (int i = 0; i < 4; ++i) for (int k = 0; k < kEqStride; ++k) s.data[(size_t) (i * kEqStride + k)] = def[i][k];
+            for (int i = 4; i < kEqBands; ++i) { s.data[(size_t) (i * kEqStride + 1)] = (float) EqBell; s.data[(size_t) (i * kEqStride + 2)] = 1000.0f; s.data[(size_t) (i * kEqStride + 4)] = 1.0f; }
+            break;
+        }
+        case FxType::Filters:    s.data = { 0.0f }; break;
+        case FxType::CurveShaper: curvePreset (0, s.data); break;
+        case FxType::Finisher:   s.data = { 1.0f, 1.0f }; break;
+        case FxType::Multiband:  s.data = { 0, 0, 0, 1, 1, 1, 1, 1, 1, 0 }; break;
+        default: break;
+    }
 }
 
 void run (const FxSlot& s, std::vector<float>& b, double sr)
@@ -1246,6 +1720,12 @@ void run (const FxSlot& s, std::vector<float>& b, double sr)
         case FxType::CloudSeed:   fxCloudSeed (s, P, b, sr); break;
         case FxType::Waveguide:   fxWaveguide (s, P, b, sr); break;
         case FxType::Spectral:    fxSpectral (s, P, b, sr); break;
+        case FxType::Equalizer:   fxEqualizer (s, P, b, sr); break;
+        case FxType::Filters:     fxFilters (s, P, b, sr); break;
+        case FxType::TransientShaper: fxTransientShaper (s, P, b, sr); break;
+        case FxType::CurveShaper: fxCurveShaper (s, P, b, sr); break;
+        case FxType::Finisher:    fxFinisher (s, P, b, sr); break;
+        case FxType::Multiband:   fxMultiband (s, P, b, sr); break;
         default: break;
     }
     for (auto& v : b) if (! std::isfinite (v)) v = 0.0f;

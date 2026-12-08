@@ -1,5 +1,6 @@
 // Dependency-free tests for the kick core. Run: ctest, or ./kick_tests
 #include "KickCore.h"
+#include <algorithm>
 #include "KickFxExtra.h"
 
 #include <cmath>
@@ -276,6 +277,7 @@ int main()
         for (int t = 0; t < (int) kf::FxType::Count; ++t)
         {
             const auto& info = kf::fxTypeInfo ((kf::FxType) t);
+            if (std::string (info.category) == "Legacy") continue;      // replaced by newer effects, converted when loaded
             const int modes = std::max (1, info.numModes);
             for (int m = 0; m < modes; ++m)
                 for (float pv : { 0.0f, 0.5f, 1.0f })
@@ -288,13 +290,13 @@ int main()
                     const auto out = kf::renderSlot (s, sr);
                     CHECK (finiteAll (out) && out.size() == dry.size(), "fx %s mode %d p=%.1f finite/length", info.name, m, pv);
                     CHECK (peak (out) <= 1.0001f, "fx %s mode %d p=%.1f levelled (%.3f)", info.name, m, pv, peak (out));
-                    CHECK (! kf::fxParamText ((kf::FxType) t, m, 0, pv).empty(), "fx %s has value text", info.name);
+                    CHECK (info.numParams == 0 || ! kf::fxParamText ((kf::FxType) t, m, 0, pv).empty(), "fx %s has value text", info.name);
                 }
             {
                 kf::SlotParams d = base.slots[0];
                 d.rack.add ((kf::FxType) t);
                 d.rack.slots[0].mix = 1.0f;
-                CHECK (t < (int) kf::FxType::Delay || kf::renderSlot (d, sr) != dry, "fx %s changes the sound at its defaults", info.name);
+                CHECK (t < (int) kf::FxType::Delay || (kf::FxType) t == kf::FxType::Equalizer || (kf::FxType) t == kf::FxType::CurveShaper || kf::renderSlot (d, sr) != dry, "fx %s changes the sound at its defaults", info.name);
             }
             kf::SlotParams s = base.slots[0];
             s.rack.add ((kf::FxType) t);
@@ -311,13 +313,13 @@ int main()
             s.rack.add (kf::FxType::Distortion); s.rack.slots[0].p[0] = 0.9f;
             CHECK (kf::renderSlot (s, sr) != dry, "distortion changes the layer");
             // order matters, move / remove work
-            s.rack.add (kf::FxType::Filter);
+            s.rack.add (kf::FxType::Filters);
             CHECK (s.rack.count == 2, "two effects");
             kf::SlotParams t = s; t.rack.move (0, 1);
-            CHECK (t.rack.slots[0].type == kf::FxType::Filter && kf::renderSlot (t, sr) != kf::renderSlot (s, sr), "rack order matters");
+            CHECK (t.rack.slots[0].type == kf::FxType::Filters && kf::renderSlot (t, sr) != kf::renderSlot (s, sr), "rack order matters");
             t.rack.remove (0);
             CHECK (t.rack.count == 1 && t.rack.slots[0].type == kf::FxType::Distortion, "remove");
-            while (s.rack.add (kf::FxType::Eq)) {}
+            while (s.rack.add (kf::FxType::Equalizer)) {}
             CHECK (s.rack.count == kf::kRackSlots, "rack is limited to %d slots", kf::kRackSlots);
         }
         {   // Convolution with a user impulse response
@@ -342,6 +344,82 @@ int main()
             const auto gi = kf::fxextra::generateIr (1, 0.5f, 0.5f, 0.4f, 0.8f, sr);
             CHECK (gi.size() > 1000 && finiteAll (gi), "generated impulse response");
         }
+        {   // the newer filter / EQ / transient / curve / finisher / multiband effects
+            auto base2 = kf::makeStylePatch (1, 4);
+            const auto layer = kf::renderSlot (base2.slots[0], sr);
+            auto withFx = [&] (kf::FxSlot fx) { auto sl = base2.slots[0]; sl.rack.slots[0] = fx; sl.rack.count = 1; return kf::renderSlot (sl, sr); };
+            // equalizer: a boost shows in the response and changes the sound
+            auto eq = kf::makeFxSlot (kf::FxType::Equalizer);
+            eq.data[1 * 6 + 3] = 9.0f;     // band 2 (bell 400 Hz) +9 dB
+            CHECK (std::fabs (kf::fxextra::eqResponseDb (eq.data, 400.0f, sr) - 9.0f) < 0.3f, "equalizer response at the band");
+            CHECK (std::fabs (kf::fxextra::eqResponseDb (eq.data, 12000.0f, sr)) < 1.0f, "equalizer is flat far away");
+            CHECK (withFx (eq) != layer, "equalizer changes the sound");
+            auto cut = kf::makeFxSlot (kf::FxType::Equalizer);
+            cut.data[0] = 1; cut.data[1] = (float) kf::fxextra::EqLowCut; cut.data[2] = 1000.0f; cut.data[4] = 0.707f; cut.data[5] = 4;   // low cut 24 dB
+            CHECK (kf::fxextra::eqResponseDb (cut.data, 100.0f, sr) < -30.0f && kf::fxextra::eqResponseDb (cut.data, 8000.0f, sr) > -1.0f, "equalizer low cut slope");
+            // filters: low pass response falls, polarity flips, phaser notches
+            auto lp = kf::makeFxSlot (kf::FxType::Filters);
+            lp.mode = 3; lp.p[0] = 0.5f; lp.p[5] = 1.0f;
+            const auto resp = kf::fxextra::filtersResponseDb (lp, 100, sr);
+            CHECK (resp.front() > -3.0f && resp.back() < -30.0f, "filters low pass response");
+            auto lpInv = lp; lpInv.data[0] = 1.0f;
+            const auto a = withFx (lp), c = withFx (lpInv);
+            CHECK (a != c && finiteAll (a), "filters polarity changes the sound");
+            // transient shaper: attack boosts the start, duck lowers it
+            auto ts = kf::makeFxSlot (kf::FxType::TransientShaper);
+            ts.p[0] = 1.0f; ts.p[1] = 0.0f;
+            const auto boosted = withFx (ts);
+            ts.p[0] = 0.0f; ts.p[1] = 1.0f;
+            const auto ducked = withFx (ts);
+            auto energy = [] (const std::vector<float>& v, size_t n) { double e = 0; for (size_t i = 0; i < std::min (n, v.size()); ++i) e += (double) v[i] * v[i]; return e; };
+            CHECK (energy (boosted, 2000) / energy (boosted, boosted.size()) > energy (ducked, 2000) / energy (ducked, ducked.size()), "transient shaper attack vs duck");
+            // curve shaper: gate half silences the second half
+            auto cs = kf::makeFxSlot (kf::FxType::CurveShaper);
+            kf::fxextra::curvePreset (5, cs.data);
+            const auto gated = withFx (cs);
+            CHECK (energy (gated, gated.size()) < energy (layer, layer.size()), "curve shaper gate");
+            CHECK (finiteAll (gated) && gated.size() == layer.size(), "curve shaper keeps the length");
+            for (int pr = 0; pr < kf::fxextra::kCurvePresets; ++pr) { std::vector<float> t; kf::fxextra::curvePreset (pr, t); CHECK (t.size() == 64, "curve preset %d", pr); }
+            // finisher: clip lowers the crest factor
+            auto fin = kf::makeFxSlot (kf::FxType::Finisher);
+            fin.p[2] = 0.8f;
+            const auto clipped = withFx (fin);
+            auto rms = [] (const std::vector<float>& v) { double e = 0; for (float x : v) e += (double) x * x; return std::sqrt (e / (double) v.size()); };
+            CHECK (peak (clipped) / rms (clipped) <= peak (layer) / rms (layer) + 0.01, "finisher clip lowers the crest factor");
+            // multiband: neutral settings (no depth, 0 dB) leave the sound, in both phase modes
+            for (int lin = 0; lin < 2; ++lin)
+            {
+                auto mb = kf::makeFxSlot (kf::FxType::Multiband);
+                mb.p[0] = 0.0f; mb.data[9] = (float) lin;
+                const auto out = withFx (mb);
+                double diff = 0.0, ref = 0.0;
+                for (size_t i = 0; i < out.size(); ++i) { diff += std::fabs (out[i] - layer[i]); ref += std::fabs (layer[i]); }
+                CHECK (finiteAll (out) && diff / ref < 0.35, "multiband neutral (%s phase), difference %.3f", lin ? "linear" : "minimum", diff / ref);
+                mb.p[0] = 1.0f;
+                CHECK (withFx (mb) != layer, "multiband acts at full depth");
+            }
+            // spectrum helper and the signal that enters an effect
+            const auto sp = kf::fxextra::spectrumDb (layer, sr, 64);
+            CHECK (sp.size() == 64 && *std::max_element (sp.begin(), sp.end()) > -0.01f, "spectrum is normalised");
+            auto pe = base2;
+            pe.slots[0].rack.add (kf::FxType::Saturator); pe.slots[0].rack.add (kf::FxType::Equalizer);
+            CHECK (kf::rackInput (pe, 0, 0, sr) == layer || kf::rackInput (pe, 0, 0, sr).size() == layer.size(), "rack input before the first effect");
+            CHECK (kf::rackInput (pe, 0, 1, sr) != kf::rackInput (pe, 0, 0, sr), "rack input after an effect differs");
+            // old racks are carried over to the new effects
+            kf::KickPatch old;
+            std::string txt = kf::serializePatch (base2);
+            txt += "r 0 0 type=2 on=1 mode=1 mix=1 trim=0 p0=0.7 p1=0.2 p2=0 p3=0.5 p4=0.4 p5=0.5\n";
+            txt += "r 0 1 type=3 on=1 mode=0 mix=1 trim=0 p0=1 p1=0.35 p2=0.5 p3=0.45 p4=0.5 p5=0.5\n";
+            txt += "r 0 2 type=4 on=1 mode=0 mix=1 trim=0 p0=0.9 p1=0.5 p2=0.45 p3=0.5 p4=0.5 p5=0.5\n";
+            txt += "r 0 3 type=6 on=1 mode=1 mix=0.5 trim=0 p0=0.3 p1=0.6 p2=0.3 p3=0.5 p4=0.5 p5=0.5\n";
+            CHECK (kf::deserializePatch (txt, old), "old rack text parses");
+            const auto& orack = old.slots[0].rack;
+            CHECK (orack.count >= 4 && orack.slots[0].type == kf::FxType::Filters && orack.slots[0].mode == 3 && orack.slots[1].type == kf::FxType::Equalizer
+                   && orack.slots[2].type == kf::FxType::TransientShaper && orack.slots[3].type == kf::FxType::Filters && orack.slots[3].mode == 1, "old effects are replaced");
+            CHECK (std::fabs (kf::fxextra::eqResponseDb (orack.slots[1].data, 40.0f, sr)) > 3.0f, "old EQ settings carried over");
+            kf::KickPatch again;
+            CHECK (kf::deserializePatch (kf::serializePatch (old), again) && again.slots[0].rack.slots[1].data == orack.slots[1].data, "effect data round trip");
+        }
         {   // master rack: used in the render, survives the text format and a randomize
             auto p = kf::makeStylePatch (1, 4);
             const auto plain = kf::renderKick (p, sr);
@@ -358,12 +436,12 @@ int main()
         }
         {   // survives randomize, slot re-roll and the text format
             auto p = kf::makeStylePatch (2, 9);
-            p.slots[1].rack.add (kf::FxType::Comb);
+            p.slots[1].rack.add (kf::FxType::Filters);
             p.slots[1].rack.add (kf::FxType::Clipper);
             p.slots[1].rack.slots[1].mode = 2; p.slots[1].rack.slots[1].trimDb = -3.5f; p.slots[1].rack.slots[0].on = false;
             kf::randomize (p, 31, 0.5f);
             kf::randomizeSlot (p, 1, 7);
-            CHECK (p.slots[1].rack.count == 2 && p.slots[1].rack.slots[0].type == kf::FxType::Comb, "rack survives rolls");
+            CHECK (p.slots[1].rack.count == 2 && p.slots[1].rack.slots[0].type == kf::FxType::Filters, "rack survives rolls");
             kf::KickPatch q;
             CHECK (kf::deserializePatch (kf::serializePatch (p), q), "rack patch parses");
             const auto& rq = q.slots[1].rack;

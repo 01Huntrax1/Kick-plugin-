@@ -79,6 +79,12 @@ public:
     bool saveUserSynthSound (const juce::String& name, int slot);
     bool loadUserSynthSound (const juce::String& name, kf::SlotParams& out) const;
     bool deleteUserSynthSound (const juce::String& name);
+    // curve shapes of the Curve Shaper: Documents/Cetanu/Shapes/<name>.njoshape, one number per line
+    juce::File getShapeFolder() const { return getRoot().getChildFile ("Shapes"); }
+    std::vector<juce::String> listUserShapes() const;
+    bool saveUserShape (const juce::String& name, const std::vector<float>& table);
+    bool loadUserShape (const juce::String& name, std::vector<float>& out) const;
+    bool deleteUserShape (const juce::String& name);
     void applySynthSound (int slot, const kf::SlotParams& sound);   // replaces the synth settings of a layer, keeps its level, FX and sample
     void waitForFactoryInstall() { if (factoryThread.joinable()) factoryThread.join(); }   // the factory files are written in the background
     juce::File getRoot() const;

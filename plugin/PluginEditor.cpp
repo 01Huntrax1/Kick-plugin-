@@ -366,8 +366,23 @@ void DragSource::mouseDrag (const juce::MouseEvent& e)
 }
 
 // ------------------------------------------------------------- layer rack --
-RackPanel::RackPanel (CetanuProcessor& p) : proc (p)
+RackPanel::RackPanel (CetanuProcessor& p) : proc (p), ctx (p)
 {
+    ctx.slot = [this]() -> const kf::FxSlot* { const auto& r = rack(); return sel < r.count ? &r.slots[(size_t) sel] : nullptr; };
+    ctx.edit = [this] (std::function<void (kf::FxSlot&)> fn, bool undoable)
+    {
+        const int i = sel;
+        edit ([i, fn] (kf::Rack& r) { if (i < r.count) fn (r.slots[(size_t) i]); }, undoable);
+    };
+    ctx.checkpoint = [this] { proc.checkpoint(); };
+    eqPanel = std::make_unique<kfui::EqPanel> (ctx);
+    mbPanel = std::make_unique<kfui::MultibandPanel> (ctx);
+    shaperPanel = std::make_unique<kfui::ShaperPanel> (ctx);
+    filtersPanel = std::make_unique<kfui::GraphPanel> (ctx, kfui::GraphPanel::Filters);
+    transientPanel = std::make_unique<kfui::GraphPanel> (ctx, kfui::GraphPanel::Transient);
+    finisherPanel = std::make_unique<kfui::GraphPanel> (ctx, kfui::GraphPanel::Finisher);
+    for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get() })
+        addChildComponent (*c);
     for (auto* b : { &addBtn, &diceBtn, &clearBtn }) addAndMakeVisible (*b);
     addBtn.onClick = [this] { showAddMenu(); };
     diceBtn.setTooltip ("Replace this layer's effects with a random kick-friendly rack");
@@ -466,6 +481,35 @@ void RackPanel::showAddMenu()
     });
 }
 
+juce::Component* RackPanel::customPage (int type)
+{
+    switch ((kf::FxType) type)
+    {
+        case kf::FxType::Equalizer:       return eqPanel.get();
+        case kf::FxType::Multiband:       return mbPanel.get();
+        case kf::FxType::CurveShaper:     return shaperPanel.get();
+        case kf::FxType::Filters:         return filtersPanel.get();
+        case kf::FxType::TransientShaper: return transientPanel.get();
+        case kf::FxType::Finisher:        return finisherPanel.get();
+        default: return nullptr;
+    }
+}
+
+void RackPanel::computeSignals()
+{
+    ctx.in.clear(); ctx.out.clear();
+    const auto* x = ctx.slot();
+    if (! x || customPage ((int) x->type) == nullptr) return;
+    ctx.sr = 44100.0;
+    ctx.in = kf::rackInput (proc.getPatch(), layer, sel, ctx.sr);
+    ctx.out = ctx.in;
+    kf::Rack one;
+    one.slots[0] = *x;
+    one.slots[0].on = true;
+    one.count = 1;
+    kf::processRack (one, ctx.out, ctx.sr);
+}
+
 void RackPanel::refresh()
 {
     const juce::ScopedValueSetter<bool> guard (updating, true);
@@ -490,6 +534,15 @@ void RackPanel::refresh()
     }
     if (have)
     {
+        computeSignals();
+        for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get() })
+            c->setVisible (c == customPage (type));
+        if (type == (int) kf::FxType::Equalizer) eqPanel->refresh();
+        else if (type == (int) kf::FxType::Multiband) mbPanel->refresh();
+        else if (type == (int) kf::FxType::CurveShaper) { shaperPanel->rebuildShapes(); shaperPanel->refresh(); }
+        else if (type == (int) kf::FxType::Filters) filtersPanel->refresh();
+        else if (type == (int) kf::FxType::TransientShaper) transientPanel->refresh();
+        else if (type == (int) kf::FxType::Finisher) finisherPanel->refresh();
         const auto& x = r.slots[(size_t) sel];
         modeBox.setSelectedId (x.mode + 1, juce::dontSendNotification);
         irLabel.setText (x.irName.empty() ? juce::String ("no impulse response chosen") : juce::String (x.irName).fromLastOccurrenceOf ("/", false, false), juce::dontSendNotification);
@@ -500,6 +553,7 @@ void RackPanel::refresh()
         const float a = x.on ? 1.0f : 0.45f;
         for (auto& k : knobs) { k.s.setAlpha (a); k.l.setAlpha (a); }
     }
+    if (! have) for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get() }) c->setVisible (false);
     repaint();
 }
 
@@ -527,21 +581,31 @@ void RackPanel::resized()
     irClearBtn.setBounds (mrow.removeFromLeft (84)); mrow.removeFromLeft (10);
     irLabel.setBounds (mrow);
     for (auto* ctl : std::initializer_list<juce::Component*> { &irBtn, &irClearBtn, &irLabel }) ctl->setVisible (have && shownType == (int) kf::FxType::Convolution);
-    c.removeFromTop (14);
-    auto row = c.removeFromTop (130);
-    const int cw = std::min (130, row.getWidth() / kf::kFxParams);
+    c.removeFromTop (10);
+    c.removeFromBottom (12);
+    auto* page = have ? customPage (shownType) : nullptr;
+    juce::Rectangle<int> row;
+    if (page != nullptr)
+    {
+        row = c.removeFromBottom (118);
+        c.removeFromBottom (8);
+        page->setBounds (c);
+    }
+    else
+        row = c.removeFromTop (130);
+    const int cells = (have ? info.numParams : 0) + 2;
+    const int cw = std::min (130, row.getWidth() / std::max (1, cells));
     for (int i = 0; i < kf::kFxParams; ++i)
     {
-        auto cell = row.removeFromLeft (cw);
         const bool vis = have && i < info.numParams;
-        knobs[(size_t) i].l.setBounds (cell.removeFromTop (14));
-        knobs[(size_t) i].s.setBounds (cell);
         knobs[(size_t) i].s.setVisible (vis);
         knobs[(size_t) i].l.setVisible (vis);
+        if (! vis) continue;
+        auto cell = row.removeFromLeft (cw);
+        knobs[(size_t) i].l.setBounds (cell.removeFromTop (14));
+        knobs[(size_t) i].s.setBounds (cell);
     }
-    c.removeFromTop (20);
-    auto row2 = c.removeFromTop (130);
-    auto mixCell = row2.removeFromLeft (cw), trimCell = row2.removeFromLeft (cw);
+    auto mixCell = row.removeFromLeft (cw), trimCell = row.removeFromLeft (cw);
     mixKnob.l.setBounds (mixCell.removeFromTop (14)); mixKnob.s.setBounds (mixCell);
     trimKnob.l.setBounds (trimCell.removeFromTop (14)); trimKnob.s.setBounds (trimCell);
     for (auto* k : { &mixKnob, &trimKnob }) { k->s.setVisible (have); k->l.setVisible (have); }

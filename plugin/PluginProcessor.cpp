@@ -279,6 +279,41 @@ bool CetanuProcessor::deleteUserSynthSound (const juce::String& name)
     return getSynthFolder().getChildFile (name + ".njosynth").deleteFile();
 }
 
+// ------------------------------------------------------------ curve shapes ---
+std::vector<juce::String> CetanuProcessor::listUserShapes() const
+{
+    std::vector<juce::String> out;
+    for (auto& f : getShapeFolder().findChildFiles (juce::File::findFiles, false, "*.njoshape")) out.push_back (f.getFileNameWithoutExtension());
+    std::sort (out.begin(), out.end(), [] (const juce::String& a, const juce::String& b) { return a.compareNatural (b) < 0; });
+    return out;
+}
+
+bool CetanuProcessor::saveUserShape (const juce::String& name, const std::vector<float>& table)
+{
+    const auto safe = njo::mgr::safeFile (name.trim());
+    if (safe.isEmpty() || (int) table.size() != kf::fxextra::kCurvePoints || ! getShapeFolder().createDirectory()) return false;
+    juce::String txt;
+    for (float v : table) txt << juce::String (v, 4) << "\n";
+    return getShapeFolder().getChildFile (safe + ".njoshape").replaceWithText (txt);
+}
+
+bool CetanuProcessor::loadUserShape (const juce::String& name, std::vector<float>& out) const
+{
+    const auto f = getShapeFolder().getChildFile (name + ".njoshape");
+    if (! f.existsAsFile()) return false;
+    juce::StringArray lines; lines.addLines (f.loadFileAsString());
+    std::vector<float> t;
+    for (auto& l : lines) if (l.trim().isNotEmpty()) t.push_back (juce::jlimit (0.0f, 1.0f, l.getFloatValue()));
+    if ((int) t.size() != kf::fxextra::kCurvePoints) return false;
+    out = std::move (t);
+    return true;
+}
+
+bool CetanuProcessor::deleteUserShape (const juce::String& name)
+{
+    return getShapeFolder().getChildFile (name + ".njoshape").deleteFile();
+}
+
 void CetanuProcessor::applySynthSound (int slot, const kf::SlotParams& snd)
 {
     if (slot < 0 || slot >= kf::kMaxSlots) return;
