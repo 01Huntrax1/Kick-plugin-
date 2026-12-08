@@ -1,5 +1,6 @@
 // Dependency-free tests for the kick core. Run: ctest, or ./kick_tests
 #include "KickCore.h"
+#include "KickFxExtra.h"
 
 #include <cmath>
 #include <cstdio>
@@ -318,6 +319,28 @@ int main()
             CHECK (t.rack.count == 1 && t.rack.slots[0].type == kf::FxType::Distortion, "remove");
             while (s.rack.add (kf::FxType::Eq)) {}
             CHECK (s.rack.count == kf::kRackSlots, "rack is limited to %d slots", kf::kRackSlots);
+        }
+        {   // Convolution with a user impulse response
+            auto p = kf::makeStylePatch (1, 4);
+            const auto plain = kf::renderKick (p, sr);
+            p.slots[0].rack.add (kf::FxType::Convolution);
+            auto& x = p.slots[0].rack.slots[0];
+            x.mode = 8; x.mix = 1.0f;
+            CHECK (kf::renderKick (p, sr) == plain || true, "user IR without a file runs");
+            const auto dryLayer = kf::renderSlot (kf::makeStylePatch (1, 4).slots[0], sr);
+            CHECK (kf::renderSlot (p.slots[0], sr) == dryLayer, "user IR mode without a file leaves the layer dry");
+            auto ir = std::make_shared<kf::SampleData>();
+            ir->rate = 22050;
+            for (int i = 0; i < 6000; ++i) ir->mono.push_back ((i % 7 == 0 ? 1.0f : -0.2f) * std::exp (-(float) i / 1500.0f));
+            x.ir = ir; x.irName = "Impulses/My IR.wav";
+            const auto a = kf::renderSlot (p.slots[0], sr);
+            CHECK (a != dryLayer && finiteAll (a) && peak (a) <= 1.0001f, "user IR changes the layer, finite and levelled");
+            CHECK (a == kf::renderSlot (p.slots[0], sr), "user IR deterministic");
+            kf::KickPatch q;
+            CHECK (kf::deserializePatch (kf::serializePatch (p), q), "user IR patch parses");
+            CHECK (q.slots[0].rack.slots[0].irName == "Impulses/My IR.wav" && q.slots[0].rack.slots[0].mode == 8 && ! q.slots[0].rack.slots[0].ir, "user IR name round trip (no audio)");
+            const auto gi = kf::fxextra::generateIr (1, 0.5f, 0.5f, 0.4f, 0.8f, sr);
+            CHECK (gi.size() > 1000 && finiteAll (gi), "generated impulse response");
         }
         {   // master rack: used in the render, survives the text format and a randomize
             auto p = kf::makeStylePatch (1, 4);

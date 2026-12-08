@@ -91,6 +91,8 @@ struct FxSlot
     std::array<float, kFxParams> p { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };   // all 0..1
     float mix = 1.0f;       // 0..1 dry/wet
     float trimDb = 0.0f;    // -24..+12 on the wet signal
+    std::string irName;     // Convolution, mode User IR: the impulse response (a Sound Vault file); only the name is serialised
+    std::shared_ptr<const SampleData> ir;
 };
 FxSlot makeFxSlot (FxType t);
 

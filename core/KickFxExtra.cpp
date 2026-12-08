@@ -96,7 +96,7 @@ const XType kX[kCount] =
     { "Convolution", "Delay / Reverb", 6,
       { { "SIZE", 'p', 0, 0, "", 0.5f }, { "DECAY", 'p', 0, 0, "", 0.5f }, { "DAMP", 'p', 0, 0, "", 0.4f },
         { "PREDLY", 'l', 0, 200, "ms", 0.0f }, { "DIFFUSE", 'p', 0, 0, "", 0.5f }, { "TONE", 'l', -100, 100, "%", 0.5f } },
-      8, { "Room", "Hall", "Plate", "Cathedral", "Chamber", "Reverse", "Gated", "Ambience" }, 0.3f },
+      9, { "Room", "Hall", "Plate", "Cathedral", "Chamber", "Reverse", "Gated", "Ambience", "User IR" }, 0.3f },
     { "CloudSeed", "Delay / Reverb", 6,
       { { "DECAY", 'm', 200, 30000, "", 0.45f }, { "SIZE", 'p', 0, 0, "", 0.5f }, { "DAMP", 'p', 0, 0, "", 0.4f },
         { "PREDLY", 'l', 0, 80, "ms", 0.1f }, { "MOD", 'p', 0, 0, "", 0.3f }, { "EARLY", 'p', 0, 0, "", 0.3f } },
@@ -593,13 +593,14 @@ void fxCloudSeed (const FxSlot& s, const Param& P, std::vector<float>& b, double
     b = out;
 }
 
-// Convolution with a generated impulse response
-void fxConvolution (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+// Convolution: a generated room, or an impulse response from the Sound Vault (mode 8)
+constexpr int kUserIr = 8;
+
+std::vector<float> makeIr (int m, float size, float decay, float damp, float diffuse, double sr)
 {
     static const float lenS[8]  = { 0.5f, 1.6f, 1.2f, 3.0f, 0.9f, 0.45f, 1.0f, 0.3f };
     static const float dens[8]  = { 0.9f, 0.9f, 1.0f, 0.8f, 0.85f, 0.9f, 0.9f, 0.6f };
-    const int m = std::min (std::max (s.mode, 0), 7);
-    const float size = P (0), decay = P (1), damp = P (2), preMs = P (3), diffuse = P (4), tone = P (5) / 100.0f;
+    m = std::min (std::max (m, 0), 7);
     const float seconds = std::min (3.0f, lenS[m] * (0.35f + 1.3f * size) * (0.4f + 1.2f * decay));
     const int L = std::max (64, (int) (seconds * (float) sr));
     std::vector<float> ir ((size_t) L);
@@ -614,12 +615,54 @@ void fxConvolution (const FxSlot& s, const Param& P, std::vector<float>& b, doub
         if (m == 5) env = std::exp (-(seconds - t) / tau);          // reverse: rises
         if (m == 6) env = t < seconds * 0.45f ? 1.0f : 0.0f;         // gated
         if (m == 2) env *= 1.0f + 0.5f * std::sin (t * 60.0f);       // plate shimmer
-        float n = rng.chance (density) ? rng.bipolar() : 0.0f;
+        const float n = rng.chance (density) ? rng.bipolar() : 0.0f;
         const float c = clampf (1.0f - damp * (0.15f + 0.8f * (t / seconds)), 0.03f, 1.0f);   // darker with time
         lp += c * (n - lp);
         ir[(size_t) i] = lp * env;
     }
-    ir[0] += 0.0f;
+    return ir;
+}
+
+// the vault file, cut to Size, faded by Decay, darkened by Damp, resampled to the session rate
+std::vector<float> userIr (const SampleData& d, float size, float decay, float damp, double sr)
+{
+    if (d.mono.empty()) return {};
+    const double step = (double) std::max (d.rate, 1000) / sr;
+    const size_t cap = (size_t) (3.0 * sr);
+    size_t L = (size_t) ((double) d.mono.size() / step);
+    L = std::min (L, cap);
+    L = std::max<size_t> (32, (size_t) ((double) L * (0.05 + 0.95 * (double) size)));
+    std::vector<float> ir (L);
+    const float tau = (0.15f + 3.0f * decay * decay) * (float) L / (float) sr / 3.0f;
+    float lp = 0.0f;
+    for (size_t i = 0; i < L; ++i)
+    {
+        const double pos = (double) i * step;
+        const size_t i0 = (size_t) pos;
+        if (i0 + 1 >= d.mono.size()) { ir[i] = 0.0f; continue; }
+        const float f = (float) (pos - (double) i0);
+        float v = d.mono[i0] * (1.0f - f) + d.mono[i0 + 1] * f;
+        const float t = (float) i / (float) sr;
+        if (decay < 0.999f) v *= std::exp (-t / std::max (tau, 0.01f));
+        const float c = clampf (1.0f - damp * (0.15f + 0.8f * ((float) i / (float) L)), 0.03f, 1.0f);
+        lp += c * (v - lp);
+        ir[i] = damp > 0.01f ? lp : v;
+    }
+    return ir;
+}
+
+void fxConvolution (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const float size = P (0), decay = P (1), damp = P (2), preMs = P (3), diffuse = P (4), tone = P (5) / 100.0f;
+    std::vector<float> ir;
+    if (s.mode == kUserIr)
+    {
+        if (s.ir == nullptr) return;                      // no file chosen yet: the layer stays dry
+        ir = userIr (*s.ir, size, decay, damp, sr);
+    }
+    else ir = makeIr (s.mode, size, decay, damp, diffuse, sr);
+    const int L = (int) ir.size();
+    if (L < 2) return;
     // tone: simple tilt on the IR
     if (std::fabs (tone) > 0.01f)
     {
@@ -1159,6 +1202,15 @@ std::string paramText (FxType t, int mode, int i, float n)
         case 'f': return fmt ("%.0f %%", v * 100.0);
     }
     return {};
+}
+
+std::vector<float> generateIr (int mode, float size, float decay, float damp, float diffuse, double sr)
+{
+    auto ir = makeIr (mode, size, decay, damp, diffuse, sr);
+    float m = 0.0f;
+    for (float v : ir) m = std::max (m, std::fabs (v));
+    if (m > 1e-6f) for (auto& v : ir) v /= m;
+    return ir;
 }
 
 void setDefaults (FxSlot& s)

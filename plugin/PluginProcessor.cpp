@@ -445,7 +445,11 @@ namespace
 void retarget (std::array<kf::SlotParams, kf::kMaxSlots>& slots, std::array<std::array<juce::String, 8>, 2>& cells,
                std::map<std::string, std::shared_ptr<const kf::SampleData>>& cache, const juce::String& from, const juce::String& to)
 {
-    for (auto& s : slots) if (s.isSample && s.sampleName == from.toStdString()) s.sampleName = to.toStdString();
+    for (auto& s : slots)
+    {
+        if (s.isSample && s.sampleName == from.toStdString()) s.sampleName = to.toStdString();
+        for (int j = 0; j < s.rack.count; ++j) if (s.rack.slots[(size_t) j].irName == from.toStdString()) s.rack.slots[(size_t) j].irName = to.toStdString();
+    }
     for (auto& row : cells) for (auto& c : row) if (c == from) c = to;
     auto it = cache.find (from.toStdString());
     if (it != cache.end()) { cache[to.toStdString()] = it->second; cache.erase (from.toStdString()); }
@@ -460,7 +464,11 @@ juce::String CetanuProcessor::renameVaultFile (const juce::String& id, const juc
     r.folder = njo::mgr::parentRel (rel);
     r.fname = njo::mgr::leafRel (rel);
     const auto nid = store.libRename (r, newLabel);
-    if (nid.isNotEmpty() && nid != id) retarget (patch.slots, samplerCells, sampleCache, id, nid);
+    if (nid.isNotEmpty() && nid != id)
+    {
+        retarget (patch.slots, samplerCells, sampleCache, id, nid);
+        for (int j = 0; j < patch.masterRack.count; ++j) if (patch.masterRack.slots[(size_t) j].irName == id.toStdString()) patch.masterRack.slots[(size_t) j].irName = nid.toStdString();
+    }
     return nid;
 }
 
@@ -472,7 +480,11 @@ juce::String CetanuProcessor::moveVaultFile (const juce::String& id, const juce:
     r.folder = njo::mgr::parentRel (rel);
     r.fname = njo::mgr::leafRel (rel);
     const auto nid = store.libMove (r, destFolderPath);
-    if (nid.isNotEmpty() && nid != id) retarget (patch.slots, samplerCells, sampleCache, id, nid);
+    if (nid.isNotEmpty() && nid != id)
+    {
+        retarget (patch.slots, samplerCells, sampleCache, id, nid);
+        for (int j = 0; j < patch.masterRack.count; ++j) if (patch.masterRack.slots[(size_t) j].irName == id.toStdString()) patch.masterRack.slots[(size_t) j].irName = nid.toStdString();
+    }
     return nid;
 }
 
@@ -513,6 +525,18 @@ int CetanuProcessor::resolveSamples (kf::KickPatch& p)
         s.sample = getVaultSample (juce::String (s.sampleName));
         if (s.sample == nullptr && s.isSample) { ++missing; s.active = false; } // keep the settings, silence the layer
     }
+    auto resolveRack = [&] (kf::Rack& rk)
+    {
+        for (int j = 0; j < rk.count; ++j)
+        {
+            auto& x = rk.slots[(size_t) j];
+            if (x.ir != nullptr || x.irName.empty()) continue;
+            x.ir = getVaultSample (juce::String (x.irName));
+            if (x.ir == nullptr) ++missing;
+        }
+    };
+    for (auto& s : p.slots) resolveRack (s.rack);
+    resolveRack (p.masterRack);
     return missing;
 }
 
@@ -550,6 +574,29 @@ bool CetanuProcessor::loadVaultFileIntoSlot (int slot, const juce::String& vault
     });
     rememberInSamplerCells (slot, vaultName);
     return true;
+}
+
+bool CetanuProcessor::setRackIr (int layer, int fxIndex, const juce::String& vaultName)
+{
+    if (layer < -1 || layer >= kf::kMaxSlots) return false;
+    std::shared_ptr<const kf::SampleData> data;
+    if (vaultName.isNotEmpty())
+    {
+        data = getVaultSample (vaultName);
+        if (data == nullptr) return false;
+    }
+    bool ok = false;
+    edit ([&] (kf::KickPatch& p)
+    {
+        auto& rk = layer < 0 ? p.masterRack : p.slots[(size_t) layer].rack;
+        if (fxIndex < 0 || fxIndex >= rk.count || rk.slots[(size_t) fxIndex].type != kf::FxType::Convolution) return;
+        auto& x = rk.slots[(size_t) fxIndex];
+        x.irName = vaultName.toStdString();
+        x.ir = data;
+        if (data != nullptr) x.mode = 8;     // User IR
+        ok = true;
+    });
+    return ok;
 }
 
 bool CetanuProcessor::loadFileIntoSlot (int slot, const juce::File& file)
@@ -815,19 +862,24 @@ void CetanuProcessor::getStateInformation (juce::MemoryBlock& dest)
 
     // sampler audio travels with the project (16-bit mono), like a per-instance sound memory
     std::vector<std::string> done;
+    auto embed = [&] (const std::string& name, const std::shared_ptr<const kf::SampleData>& smp)
+    {
+        if (smp == nullptr || std::find (done.begin(), done.end(), name) != done.end()) return;
+        done.push_back (name);
+        std::vector<juce::int16> pcm (smp->mono.size());
+        for (size_t i = 0; i < pcm.size(); ++i)
+            pcm[i] = (juce::int16) juce::jlimit (-32767, 32767, (int) std::lround (smp->mono[i] * 32767.0f));
+        auto* e = xml->createNewChildElement ("Sample");
+        e->setAttribute ("name", juce::String (name));
+        e->setAttribute ("rate", smp->rate);
+        e->addTextElement (juce::Base64::toBase64 (pcm.data(), pcm.size() * sizeof (juce::int16)));
+    };
     for (const auto& s : patch.slots)
     {
-        if (s.sample == nullptr) continue; // stashed samples of synth-source layers are kept too
-        if (std::find (done.begin(), done.end(), s.sampleName) != done.end()) continue;
-        done.push_back (s.sampleName);
-        std::vector<juce::int16> pcm (s.sample->mono.size());
-        for (size_t i = 0; i < pcm.size(); ++i)
-            pcm[i] = (juce::int16) juce::jlimit (-32767, 32767, (int) std::lround (s.sample->mono[i] * 32767.0f));
-        auto* e = xml->createNewChildElement ("Sample");
-        e->setAttribute ("name", juce::String (s.sampleName));
-        e->setAttribute ("rate", s.sample->rate);
-        e->addTextElement (juce::Base64::toBase64 (pcm.data(), pcm.size() * sizeof (juce::int16)));
+        embed (s.sampleName, s.sample); // stashed samples of synth-source layers are kept too
+        for (int j = 0; j < s.rack.count; ++j) embed (s.rack.slots[(size_t) j].irName, s.rack.slots[(size_t) j].ir);
     }
+    for (int j = 0; j < patch.masterRack.count; ++j) embed (patch.masterRack.slots[(size_t) j].irName, patch.masterRack.slots[(size_t) j].ir);
     for (int sm = 0; sm < 2; ++sm)
         for (int i = 0; i < kSamplerCells; ++i)
             if (samplerCells[(size_t) sm][(size_t) i].isNotEmpty())

@@ -373,6 +373,17 @@ RackPanel::RackPanel (CetanuProcessor& p) : proc (p)
     diceBtn.setTooltip ("Replace this layer's effects with a random kick-friendly rack");
     diceBtn.onClick = [this] { edit ([] (kf::Rack& r) { kf::randomizeRack (r, (uint32_t) juce::Random::getSystemRandom().nextInt()); }); sel = 0; };
     clearBtn.onClick = [this] { edit ([] (kf::Rack& r) { r = kf::Rack(); }); sel = 0; };
+    irBtn.setTooltip ("Pick an impulse response from the Sound Vault (Factory/Impulses has generated ones, or drop your own audio into the Vault)");
+    irBtn.onClick = [this]
+    {
+        if (! openIrVault) return;
+        const int l = layer, i = sel;
+        openIrVault ([this, l, i] (const juce::String& id) { const bool ok = proc.setRackIr (l, i, id); return ok; });
+    };
+    irClearBtn.onClick = [this] { proc.setRackIr (layer, sel, {}); };
+    irLabel.setFont (theme::condensed (13.0f));
+    irLabel.setColour (juce::Label::textColourId, theme::dim);
+    for (auto* c : std::initializer_list<juce::Component*> { &irBtn, &irClearBtn, &irLabel }) { addChildComponent (*c); }
 
     addAndMakeVisible (modeBox);
     modeBox.onChange = [this]
@@ -481,6 +492,8 @@ void RackPanel::refresh()
     {
         const auto& x = r.slots[(size_t) sel];
         modeBox.setSelectedId (x.mode + 1, juce::dontSendNotification);
+        irLabel.setText (x.irName.empty() ? juce::String ("no impulse response chosen") : juce::String (x.irName).fromLastOccurrenceOf ("/", false, false), juce::dontSendNotification);
+        irClearBtn.setEnabled (! x.irName.empty());
         for (int i = 0; i < kf::kFxParams; ++i) { knobs[(size_t) i].s.setValue (x.p[(size_t) i], juce::dontSendNotification); knobs[(size_t) i].s.updateText(); }
         mixKnob.s.setValue (x.mix, juce::dontSendNotification);   mixKnob.s.updateText();
         trimKnob.s.setValue (x.trimDb, juce::dontSendNotification); trimKnob.s.updateText();
@@ -506,8 +519,14 @@ void RackPanel::resized()
     const auto& info = have ? kf::fxTypeInfo ((kf::FxType) shownType) : kf::fxTypeInfo (kf::FxType::Distortion);
     auto c = pageCard.reduced (16, 0);
     c.removeFromTop (38);
-    modeBox.setBounds (c.removeFromTop (28).removeFromLeft (170));
+    auto mrow = c.removeFromTop (28);
+    modeBox.setBounds (mrow.removeFromLeft (170));
     modeBox.setVisible (have && info.numModes > 0);
+    mrow.removeFromLeft (12);
+    irBtn.setBounds (mrow.removeFromLeft (112)); mrow.removeFromLeft (6);
+    irClearBtn.setBounds (mrow.removeFromLeft (84)); mrow.removeFromLeft (10);
+    irLabel.setBounds (mrow);
+    for (auto* ctl : std::initializer_list<juce::Component*> { &irBtn, &irClearBtn, &irLabel }) ctl->setVisible (have && shownType == (int) kf::FxType::Convolution);
     c.removeFromTop (14);
     auto row = c.removeFromTop (130);
     const int cw = std::min (130, row.getWidth() / kf::kFxParams);
@@ -1711,8 +1730,8 @@ void ManagerOverlay::loadRow (const Row& r, int slot)
         else setStatus ("COULD NOT LOAD");
         return;
     }
-    if (slot < 0) { setStatus ("PICK LOAD TO LAYER"); return; }
-    if (proc.loadVaultFileIntoSlot (slot, r.id))
+    if (slot < 0 && ! pick) { setStatus ("PICK LOAD TO LAYER"); return; }
+    if (pick ? pick (r.id) : proc.loadVaultFileIntoSlot (slot, r.id))
     {
         setStatus ("LOADED " + r.label.toUpperCase());
         if (onClose && targetSlot >= 0) onClose(); // opened for one specific layer: close once loaded
@@ -2070,6 +2089,7 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     // ---- fx page: rack selector (master chain / one rack per layer), then the chosen rack
     fxPage.addAndMakeVisible (masterFx);
     rackPanel = std::make_unique<kfui::RackPanel> (proc);
+    rackPanel->openIrVault = [this] (std::function<bool (const juce::String&)> pickFn) { openOverlay (kfui::ManagerOverlay::Vault, 0, std::move (pickFn)); };
     fxPage.addAndMakeVisible (*rackPanel);
     rackBox.addItem ("Master chain", 1);
     for (int i = 0; i < kf::kMaxSlots; ++i) rackBox.addItem ("Layer " + juce::String (i + 1), i + 2);
@@ -2167,7 +2187,7 @@ void CetanuEditor::showRack (int item)
     repaint();
 }
 
-void CetanuEditor::openOverlay (kfui::ManagerOverlay::Kind kind, int targetSlot)
+void CetanuEditor::openOverlay (kfui::ManagerOverlay::Kind kind, int targetSlot, std::function<bool (const juce::String&)> pick)
 {
     closeOverlay();
     overlay = std::make_unique<kfui::ManagerOverlay> (proc, kind, targetSlot, [this]
@@ -2175,6 +2195,7 @@ void CetanuEditor::openOverlay (kfui::ManagerOverlay::Kind kind, int targetSlot)
         juce::Component::SafePointer<CetanuEditor> safe (this);
         juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->closeOverlay(); });
     });
+    overlay->pick = std::move (pick);
     addAndMakeVisible (*overlay);
     overlay->setBounds (getLocalBounds());
     overlay->toFront (true);

@@ -111,6 +111,8 @@ public:
 
     // ---- Sampler layers
     bool loadVaultFileIntoSlot (int slot, const juce::String& vaultName);
+    // Convolution impulse response from the Sound Vault: layer -1 = the master rack, an empty name clears it; switches the effect to User IR
+    bool setRackIr (int layer, int fxIndex, const juce::String& vaultName);
     bool loadFileIntoSlot (int slot, const juce::File& file);    // imports to the vault first
     void clearSlot (int slot);
     bool setSlotSource (int slot, bool sample);                   // false = wanted a sample but the layer has none yet

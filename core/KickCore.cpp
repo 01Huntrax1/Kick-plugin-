@@ -1073,6 +1073,7 @@ std::string serializePatch (const KickPatch& p)
         const auto& x = p.masterRack.slots[(size_t) j];
         o << "R " << j << " type=" << (int) x.type << " on=" << x.on << " mode=" << x.mode << " mix=" << x.mix << " trim=" << x.trimDb;
         for (int k = 0; k < kFxParams; ++k) o << " p" << k << "=" << x.p[(size_t) k];
+        if (! x.irName.empty()) o << " ir=" << encodeToken (x.irName);
         o << "\n";
     }
     for (int i = 0; i < kMaxSlots; ++i)
@@ -1084,6 +1085,7 @@ std::string serializePatch (const KickPatch& p)
             o << "r " << i << " " << j << " type=" << (int) x.type << " on=" << x.on << " mode=" << x.mode
               << " mix=" << x.mix << " trim=" << x.trimDb;
             for (int k = 0; k < kFxParams; ++k) o << " p" << k << "=" << x.p[(size_t) k];
+            if (! x.irName.empty()) o << " ir=" << encodeToken (x.irName);
             o << "\n";
         }
     }
@@ -1216,6 +1218,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 auto& x = rk.slots[(size_t) idx2];
                 if (k == "type") x.type = (FxType) std::min (std::max (iv, 0), (int) FxType::Count - 1);
                 else if (k == "on") x.on = iv != 0;
+                else if (k == "ir") x.irName = decodeToken (v);
                 else if (k == "mode") x.mode = std::min (std::max (iv, 0), 11);
                 else if (k == "mix") x.mix = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "trim") x.trimDb = clampf ((float) d, -24.0f, 12.0f);

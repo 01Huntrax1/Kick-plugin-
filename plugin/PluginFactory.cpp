@@ -1,6 +1,7 @@
 #include "PluginFactory.h"
 
 #include "KickCore.h"
+#include "KickFxExtra.h"
 #include "NjoFactorySamples.h"
 #include "NjoManagerStore.h"
 
@@ -60,6 +61,16 @@ std::vector<Entry> makeCetanuSamples()
             }
         }
     }
+    // impulse responses for the Convolution effect (appended: older installs get them on the next start)
+    static const char* const roomNames[8] = { "Room", "Hall", "Plate", "Cathedral", "Chamber", "Reverse", "Gated", "Ambience" };
+    static const char* const sizeNames[3] = { "Small", "Medium", "Large" };
+    for (int m = 0; m < 8; ++m)
+        for (int z = 0; z < 3; ++z)
+        {
+            const float size = 0.2f + 0.35f * (float) z;
+            out.push_back ({ "Impulses", juce::String (roomNames[m]) + " " + sizeNames[z],
+                             normalised (kf::fxextra::generateIr (m, size, 0.35f + 0.25f * (float) z, 0.55f - 0.2f * (float) z, 0.8f, kRate)) });
+        }
     return out;
 }
 

@@ -196,6 +196,7 @@ public:
     void setLayer (int slot) { layer = juce::jlimit (-1, kf::kMaxSlots - 1, slot);   // -1 = the master rack
         sel = 0; refresh(); }
     int getLayer() const { return layer; }
+    std::function<void (std::function<bool (const juce::String&)>)> openIrVault;   // asks the editor to show the Sound Vault; the callback gets the picked file
     void refresh();
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -216,6 +217,8 @@ private:
     juce::Rectangle<int> listCard, pageCard;
     juce::TextButton addBtn { "+ ADD FX" }, diceBtn { "RANDOMIZE FX" }, clearBtn { "CLEAR" };
     juce::ComboBox modeBox;
+    juce::TextButton irBtn { "IR VAULT..." }, irClearBtn { "CLEAR IR" };
+    juce::Label irLabel;
     std::array<Knob, kf::kFxParams> knobs;
     Knob mixKnob, trimKnob;
 };
@@ -288,6 +291,8 @@ public:
     void filesDropped (const juce::StringArray&, int, int) override;
     bool keyPressed (const juce::KeyPress&) override;
     void showFolderForTest (const juce::String& rel) { enterFolder (rel); }
+    // when set, picking a file calls this (returns true when it took the file) instead of loading the file into a layer
+    std::function<bool (const juce::String&)> pick;
     ~ManagerOverlay() override;
 
 private:
@@ -398,7 +403,7 @@ private:
     void addKnob (Knob&, const juce::String& name, const juce::String& paramId, juce::Component& parent);
     void addToggle (juce::ToggleButton&, std::unique_ptr<kfui::ButtonAtt>&, const juce::String& text,
                     const juce::String& paramId, juce::Component& parent);
-    void openOverlay (kfui::ManagerOverlay::Kind, int targetSlot);
+    void openOverlay (kfui::ManagerOverlay::Kind, int targetSlot, std::function<bool (const juce::String&)> pick = nullptr);
     void closeOverlay();
     void savePreset();
     void exportKick();

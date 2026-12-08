@@ -85,6 +85,13 @@ int main (int argc, char** argv)
         });
         ed->showRackForTest (2); shot ("layerfx16");
         p.edit ([] (kf::KickPatch& k) { k.slots[1].rack = kf::Rack(); });
+        p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); k.slots[0].rack.add (kf::FxType::Convolution); });
+        {
+            juce::String irId;
+            for (auto& r : p.listVault()) if (r.fname.startsWith ("Hall Medium")) irId = r.id;
+            p.setRackIr (0, 0, irId);
+        }
+        ed->showRackForTest (1); shot ("convolution");
         ed->showRackForTest (0);
         ed->showPageForTest (0);
         ed->openOverlayForTest (0); shot ("bank");
@@ -120,6 +127,24 @@ int main (int argc, char** argv)
         bool still = false;
         for (auto& n : p.listUserSynthSounds()) still = still || n == "Test Sound";
         CHECK (! still, "user synth sound deleted");
+    }
+
+    // convolution impulse response from the vault
+    {
+        p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); k.slots[0].rack.add (kf::FxType::Convolution); });
+        juce::String irId;
+        for (auto& r : p.listVault()) if (r.fname.startsWith ("Hall Medium")) irId = r.id;
+        CHECK (irId.isNotEmpty(), "factory impulse in the vault");
+        CHECK (p.setRackIr (0, 0, irId), "impulse response set from the vault");
+        const auto& cx = p.getPatch().slots[0].rack.slots[0];
+        CHECK (cx.mode == 8 && cx.ir != nullptr && cx.irName == irId.toStdString(), "impulse response is user IR mode");
+        CHECK (! p.setRackIr (0, 5, irId), "no impulse response on a missing slot");
+        juce::MemoryBlock mb;
+        p.getStateInformation (mb);
+        p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); });
+        p.setStateInformation (mb.getData(), (int) mb.getSize());
+        CHECK (p.getPatch().slots[0].rack.count == 1 && p.getPatch().slots[0].rack.slots[0].ir != nullptr, "impulse response survives the state round trip");
+        p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); });
     }
 
     // silent without notes
