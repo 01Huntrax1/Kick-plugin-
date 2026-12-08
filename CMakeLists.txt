@@ -9,7 +9,7 @@ option(CETANU_BUILD_PLUGIN "Build the JUCE plugin (needs network once, to fetch 
 option(CETANU_BUILD_TESTS  "Build core tests and the kickgen CLI" ON)
 
 # ---- core: no JUCE dependency, tested from the command line -------------------
-add_library(kickcore STATIC core/KickCore.cpp core/KickRack.cpp)
+add_library(kickcore STATIC core/KickCore.cpp core/KickRack.cpp core/KickFxExtra.cpp)
 target_include_directories(kickcore PUBLIC core)
 
 if(CETANU_BUILD_TESTS)

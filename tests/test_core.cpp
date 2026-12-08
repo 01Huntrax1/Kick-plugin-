@@ -289,6 +289,12 @@ int main()
                     CHECK (peak (out) <= 1.0001f, "fx %s mode %d p=%.1f levelled (%.3f)", info.name, m, pv, peak (out));
                     CHECK (! kf::fxParamText ((kf::FxType) t, m, 0, pv).empty(), "fx %s has value text", info.name);
                 }
+            {
+                kf::SlotParams d = base.slots[0];
+                d.rack.add ((kf::FxType) t);
+                d.rack.slots[0].mix = 1.0f;
+                CHECK (t < (int) kf::FxType::Delay || kf::renderSlot (d, sr) != dry, "fx %s changes the sound at its defaults", info.name);
+            }
             kf::SlotParams s = base.slots[0];
             s.rack.add ((kf::FxType) t);
             s.rack.slots[0].p[0] = 0.9f;
@@ -312,6 +318,20 @@ int main()
             CHECK (t.rack.count == 1 && t.rack.slots[0].type == kf::FxType::Distortion, "remove");
             while (s.rack.add (kf::FxType::Eq)) {}
             CHECK (s.rack.count == kf::kRackSlots, "rack is limited to %d slots", kf::kRackSlots);
+        }
+        {   // master rack: used in the render, survives the text format and a randomize
+            auto p = kf::makeStylePatch (1, 4);
+            const auto plain = kf::renderKick (p, sr);
+            p.masterRack.add (kf::FxType::Saturator);
+            p.masterRack.add (kf::FxType::Reverb);
+            p.masterRack.slots[1].mode = 5; p.masterRack.slots[1].on = true;
+            CHECK (kf::renderKick (p, sr) != plain, "master rack changes the kick");
+            kf::randomize (p, 12, 0.5f);
+            CHECK (p.masterRack.count == 2, "master rack survives randomize");
+            kf::KickPatch q;
+            CHECK (kf::deserializePatch (kf::serializePatch (p), q), "master rack patch parses");
+            CHECK (q.masterRack.count == 2 && q.masterRack.slots[0].type == kf::FxType::Saturator && q.masterRack.slots[1].mode == 5, "master rack round trip");
+            CHECK (kf::renderKick (q, sr) == kf::renderKick (p, sr), "master rack renders the same after a round trip");
         }
         {   // survives randomize, slot re-roll and the text format
             auto p = kf::makeStylePatch (2, 9);

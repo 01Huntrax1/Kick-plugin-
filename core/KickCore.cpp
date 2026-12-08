@@ -818,6 +818,7 @@ std::vector<float> buildKick (const KickPatch& patch, double sr, RenderStats* st
 
     RenderStats local;
     processFx (patch.fx, out, sr, patch.bpm, &local);
+    if (patch.masterRack.count > 0) processRack (patch.masterRack, out, sr);
 
     // auto gain: level to the clipper ceiling (or 0 dBFS when the finalizer is off)
     const float target = patch.fx.finalOn ? db2lin (clampf (patch.fx.clipCeilingDb, -24.0f, 0.0f)) : 1.0f;
@@ -1067,6 +1068,13 @@ std::string serializePatch (const KickPatch& p)
             for (int k = 0; k < m.count; ++k) o << " t" << k << "=" << m.n[(size_t) k].timeMs << " l" << k << "=" << m.n[(size_t) k].level << " c" << k << "=" << m.n[(size_t) k].curve;
             o << "\n";
         }
+    for (int j = 0; j < p.masterRack.count; ++j)
+    {
+        const auto& x = p.masterRack.slots[(size_t) j];
+        o << "R " << j << " type=" << (int) x.type << " on=" << x.on << " mode=" << x.mode << " mix=" << x.mix << " trim=" << x.trimDb;
+        for (int k = 0; k < kFxParams; ++k) o << " p" << k << "=" << x.p[(size_t) k];
+        o << "\n";
+    }
     for (int i = 0; i < kMaxSlots; ++i)
     {
         const auto& rk = p.slots[(size_t) i].rack;
@@ -1133,6 +1141,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
         int idx2 = 0;
         if (kind == "s" || kind == "e") ls >> idx;
         if (kind == "r" || kind == "m") ls >> idx >> idx2;
+        if (kind == "R") ls >> idx2;
         for (auto& [k, v] : parseKV (ls))
         {
             const double d = std::atof (v.c_str());
@@ -1200,14 +1209,14 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                     }
                 }
             }
-            else if (kind == "r" && idx >= 0 && idx < kMaxSlots && idx2 >= 0 && idx2 < kRackSlots)
+            else if ((kind == "R" || (kind == "r" && idx >= 0 && idx < kMaxSlots)) && idx2 >= 0 && idx2 < kRackSlots)
             {
-                auto& rk = r.slots[(size_t) idx].rack;
+                auto& rk = kind == "R" ? r.masterRack : r.slots[(size_t) idx].rack;
                 rk.count = std::max (rk.count, idx2 + 1);
                 auto& x = rk.slots[(size_t) idx2];
                 if (k == "type") x.type = (FxType) std::min (std::max (iv, 0), (int) FxType::Count - 1);
                 else if (k == "on") x.on = iv != 0;
-                else if (k == "mode") x.mode = std::min (std::max (iv, 0), 5);
+                else if (k == "mode") x.mode = std::min (std::max (iv, 0), 11);
                 else if (k == "mix") x.mix = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "trim") x.trimDb = clampf ((float) d, -24.0f, 12.0f);
                 else if (k.size() == 2 && k[0] == 'p' && k[1] >= '0' && k[1] < '0' + kFxParams) x.p[(size_t) (k[1] - '0')] = clampf ((float) d, 0.0f, 1.0f);

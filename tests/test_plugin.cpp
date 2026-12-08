@@ -77,6 +77,14 @@ int main (int argc, char** argv)
             r.slots[1].on = false; r.slots[0].mode = 2;
         });
         ed->showRackForTest (1); shot ("layerfx");
+        p.edit ([] (kf::KickPatch& k)
+        {
+            auto& r = k.slots[1].rack;
+            r = kf::Rack();
+            for (int t = (int) kf::FxType::Delay; r.count < kf::kRackSlots; ++t) r.add ((kf::FxType) t);
+        });
+        ed->showRackForTest (2); shot ("layerfx16");
+        p.edit ([] (kf::KickPatch& k) { k.slots[1].rack = kf::Rack(); });
         ed->showRackForTest (0);
         ed->showPageForTest (0);
         ed->openOverlayForTest (0); shot ("bank");

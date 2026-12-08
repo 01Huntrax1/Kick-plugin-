@@ -1,0 +1,1202 @@
+// Cetanu: extra layer effects. All of them work on a mono buffer, are deterministic and
+// keep their tails inside the buffer length. Parameters are normalised (0..1) and mapped
+// through one table per effect, so the DSP and the value text always agree.
+#include "KickFxExtra.h"
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstdio>
+
+namespace kf
+{
+namespace fxextra
+{
+namespace
+{
+constexpr double kPi = 3.14159265358979323846;
+constexpr float kTwoPi = 6.28318530717958647692f;
+
+inline float clampf (float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+inline float db2lin (float db) { return std::pow (10.0f, db / 20.0f); }
+
+// --------------------------------------------------------- parameter specs -
+struct PS { const char* name; char kind; float a, b; const char* unit; float def; };
+// kinds: l = linear a..b (unit), h = log a..b (Hz), m = log a..b (ms), p = 0..100 %, f = 0..a*100 %, d = linear dB a..b
+
+struct XType
+{
+    const char* name;
+    const char* category;
+    int n;
+    PS p[kFxParams];
+    int nm;
+    const char* modes[12];
+    float mix;
+};
+
+const XType kX[kCount] =
+{
+    { "Delay", "Delay / Reverb", 6,
+      { { "TIME", 'm', 10, 1000, "", 0.787f }, { "FEEDBACK", 'f', 0.95f, 0, "", 0.37f }, { "DAMP", 'h', 500, 18000, "", 1.0f },
+        { "PING-PONG", 'p', 0, 0, "", 0.0f }, { "MOD", 'p', 0, 0, "", 0.0f }, { "LOW CUT", 'h', 20, 1000, "", 0.0f } },
+      6, { "Digital", "Tape", "Dual", "Ducking", "Reverse", "Multi-tap" }, 0.35f },
+    { "Chorus", "Modulation", 4,
+      { { "RATE", 'h', 0.05f, 5, "", 0.602f }, { "DEPTH", 'p', 0, 0, "", 0.5f }, { "FEEDBACK", 'f', 0.9f, 0, "", 0.0f },
+        { "WIDTH", 'f', 2.0f, 0, "", 0.5f }, {}, {} },
+      5, { "Classic", "Dimension", "Vibrato", "Ensemble", "Wide" }, 0.5f },
+    { "Flanger", "Modulation", 4,
+      { { "RATE", 'h', 0.05f, 5, "", 0.389f }, { "DEPTH", 'p', 0, 0, "", 0.6f }, { "FEEDBACK", 'f', 0.95f, 0, "", 0.53f },
+        { "WIDTH", 'f', 2.0f, 0, "", 0.5f }, {}, {} },
+      4, { "Positive", "Negative", "Through-Zero", "Stereo" }, 0.5f },
+    { "Phaser", "Modulation", 4,
+      { { "RATE", 'h', 0.05f, 8, "", 0.41f }, { "DEPTH", 'p', 0, 0, "", 0.5f }, { "FEEDBACK", 'f', 0.9f, 0, "", 0.55f },
+        { "WIDTH", 'f', 2.0f, 0, "", 0.5f }, {}, {} },
+      8, { "2 Stages", "4 Stages", "6 Stages", "8 Stages", "10 Stages", "12 Stages", "Inverted 4", "Inverted 8" }, 0.5f },
+    { "Tremolo", "Modulation", 5,
+      { { "RATE", 'h', 0.1f, 20, "", 0.738f }, { "DEPTH", 'p', 0, 0, "", 0.7f }, { "PHASE", 'p', 0, 0, "", 0.0f },
+        { "SMOOTH", 'm', 0.3f, 40, "", 0.3f }, { "SWING", 'f', 0.5f, 0, "", 0.0f }, {} },
+      9, { "Sin", "Tri", "Sqr", "Saw Dn", "Saw Up", "Trance Gate", "Auto-Pan", "Random S&H", "Smooth Random" }, 1.0f },
+    { "Reverb", "Delay / Reverb", 5,
+      { { "SIZE", 'p', 0, 0, "", 0.5f }, { "DAMP", 'p', 0, 0, "", 0.5f }, { "DIFFUSE", 'p', 0, 0, "", 1.0f },
+        { "LOW CUT", 'h', 20, 800, "", 0.0f }, { "HIGH CUT", 'h', 1500, 20000, "", 1.0f }, {} },
+      9, { "Hall", "Room", "Plate", "Cathedral", "Chamber", "Ambience", "Dark", "Bright", "Infinite" }, 0.3f },
+    { "Saturator", "Distortion", 6,
+      { { "DRIVE", 'l', 0, 36, "dB", 0.3f }, { "TONE", 'l', -100, 100, "%", 0.5f }, { "BIAS", 'l', -100, 100, "%", 0.5f },
+        { "OUTPUT", 'd', -12, 12, "", 0.5f }, { "LOW CUT", 'h', 10, 800, "", 0.0f }, { "SAG", 'p', 0, 0, "", 0.0f } },
+      12, { "Tube", "Tape", "Transformer", "Diode", "Fuzz", "Soft Clip", "Hard Clip", "Rectifier", "Sine Fold", "Rational", "Exciter", "Arctan" }, 1.0f },
+    { "Waveshaper", "Distortion", 5,
+      { { "DRIVE", 'l', 0, 30, "dB", 0.3f }, { "BIAS", 'l', -100, 100, "%", 0.5f }, { "OUTPUT", 'd', -12, 12, "", 0.5f },
+        { "TONE", 'h', 500, 20000, "", 1.0f }, { "LOW CUT", 'h', 10, 800, "", 0.0f }, {} },
+      3, { "Curve", "Mirror", "Rectified" }, 1.0f },
+    { "Unison", "Modulation", 6,
+      { { "VOICES", 'l', 2, 8, "", 0.5f }, { "DETUNE", 'l', 0, 100, "ct", 0.25f }, { "BLEND", 'p', 0, 0, "", 0.7f },
+        { "DRIFT", 'l', 0, 12, "ct", 0.2f }, { "WINDOW", 'l', 10, 60, "ms", 0.5f }, { "TONE", 'h', 800, 20000, "", 1.0f } },
+      4, { "Classic", "Super", "Hyper", "Octaves" }, 0.5f },
+    { "Plasma", "Distortion", 5,
+      { { "DRIVE", 'l', 0, 40, "dB", 0.4f }, { "ASYM", 'l', -100, 100, "%", 0.5f }, { "GIRTH", 'p', 0, 0, "", 0.0f },
+        { "FREQ", 'h', 20, 20000, "", 1.0f }, { "RESO", 'p', 0, 0, "", 0.0f }, {} },
+      12, { "Soft", "Hard", "Fold", "Half", "Fuzz", "Diode", "Arctan", "Rational", "Soft Exp", "Ripple", "Tri Fold", "Cubic" }, 1.0f },
+    { "Granular", "Creative", 6,
+      { { "POSITION", 'p', 0, 0, "", 0.3f }, { "SIZE", 'm', 20, 600, "", 0.592f }, { "PITCH", 'l', -24, 24, "st", 0.5f },
+        { "DENSITY", 'p', 0, 0, "", 0.5f }, { "TEXTURE", 'p', 0, 0, "", 0.5f }, { "FEEDBACK", 'p', 0, 0, "", 0.0f } },
+      4, { "Granular", "Freeze", "Pitch Shifter", "Looping Delay" }, 0.5f },
+    { "Warp", "Creative", 5,
+      { { "AMOUNT", 'p', 0, 0, "", 0.5f }, { "PITCH", 'h', 20, 4000, "", 0.4526f }, { "SHAPE", 'p', 0, 0, "", 0.0f },
+        { "DRIVE", 'd', -12, 12, "", 0.5f }, { "RELEASE", 'p', 0, 0, "", 0.3f }, {} },
+      4, { "Analog RM", "Digital RM", "Vocoder", "Freq Shift" }, 1.0f },
+    { "Filterbank", "Filter / EQ", 6,
+      { { "FREQ", 'h', 20, 20000, "", 0.5f }, { "RESO", 'p', 0, 0, "", 0.4f }, { "RESPONSE", 'p', 0, 0, "", 0.5f },
+        { "ANTI-MIX", 'p', 0, 0, "", 0.0f }, { "DRIVE", 'p', 0, 0, "", 0.1f }, { "F2 OFFSET", 'l', -24, 24, "st", 0.5f } },
+      6, { "Parallel", "Series", "Blend", "Parallel Mirror", "Series Mirror", "Blend Mirror" }, 1.0f },
+    { "Console", "Analog / Console", 6,
+      { { "LO-MID FREQ", 'h', 45, 3000, "", 0.45f }, { "LO-MID GAIN", 'd', -15, 15, "", 0.5f }, { "HI-MID FREQ", 'h', 500, 18000, "", 0.55f },
+        { "HI-MID GAIN", 'd', -15, 15, "", 0.5f }, { "DRIVE", 'p', 0, 0, "", 0.2f }, { "AGE", 'p', 0, 0, "", 0.0f } },
+      8, { "Wide", "Medium", "Narrow", "Surgical", "Wide, EQ first", "Medium, EQ first", "Narrow, EQ first", "Surgical, EQ first" }, 1.0f },
+    { "Convolution", "Delay / Reverb", 6,
+      { { "SIZE", 'p', 0, 0, "", 0.5f }, { "DECAY", 'p', 0, 0, "", 0.5f }, { "DAMP", 'p', 0, 0, "", 0.4f },
+        { "PREDLY", 'l', 0, 200, "ms", 0.0f }, { "DIFFUSE", 'p', 0, 0, "", 0.5f }, { "TONE", 'l', -100, 100, "%", 0.5f } },
+      8, { "Room", "Hall", "Plate", "Cathedral", "Chamber", "Reverse", "Gated", "Ambience" }, 0.3f },
+    { "CloudSeed", "Delay / Reverb", 6,
+      { { "DECAY", 'm', 200, 30000, "", 0.45f }, { "SIZE", 'p', 0, 0, "", 0.5f }, { "DAMP", 'p', 0, 0, "", 0.4f },
+        { "PREDLY", 'l', 0, 80, "ms", 0.1f }, { "MOD", 'p', 0, 0, "", 0.3f }, { "EARLY", 'p', 0, 0, "", 0.3f } },
+      8, { "Dark Plate", "Hall", "Room", "Chamber", "Cathedral", "Cloud", "Ambience", "Echo Space" }, 0.3f },
+    { "Waveguide", "Creative", 6,
+      { { "PITCH", 'h', 30, 2000, "", 0.45f }, { "DECAY", 'm', 50, 8000, "", 0.5f }, { "DAMP", 'h', 500, 16000, "", 0.7f },
+        { "DETUNE", 'l', 0, 50, "ct", 0.1f }, { "EXCITE", 'p', 0, 0, "", 0.5f }, { "DRIVE", 'p', 0, 0, "", 0.0f } },
+      5, { "String", "Tube", "Dual Strings", "Fifth Drone", "Octave Drone" }, 0.5f },
+    { "Spectral", "Creative", 6,
+      { { "AMOUNT", 'p', 0, 0, "", 0.5f }, { "TILT", 'l', -100, 100, "%", 0.5f }, { "SHIFT", 'l', -12, 12, "st", 0.5f },
+        { "LO CUT", 'p', 0, 0, "", 0.0f }, { "HI CUT", 'p', 0, 0, "", 0.0f }, { "FLOOR", 'p', 0, 0, "", 0.0f } },
+      5, { "Shape", "Freeze", "Gate", "Robot", "Whisper" }, 1.0f },
+};
+
+// the 16 trance gate patterns of the tremolo (# open, + 45 %, . closed)
+const char* const kGateNames[16] = { "Eighths", "Quarters", "Off-beat", "Accented 16ths", "3-3-2", "Dotted", "Rolling", "Syncopated",
+                                     "Stutter", "Half time", "Gallop", "Trance", "Double", "Ghost notes", "Build", "Break" };
+const char* const kGatePat[16] = { "#.#.#.#.#.#.#.#.", "#...#...#...#...", "..#...#...#...#.", "#+#+#+#+#+#+#+#+", "#..#..#.#..#..#.", "#..#..#...#..#..",
+                                   "#.##.#.##.##.#.#", "#..#.#..#..#.#..", "####............", "#.......#.......", "#.###.#.###.#.##", "#.##.##.#.##.##.",
+                                   "##..##..##..##..", "#+.+#+.+#+.+#+.+", "#...#...#.#.####", "#.#.#.#.##..##.." };
+
+const XType& X (FxType t) { return kX[std::min (std::max ((int) t - kFirst, 0), kCount - 1)]; }
+
+float val (const PS& s, float n)
+{
+    n = clampf (n, 0.0f, 1.0f);
+    switch (s.kind)
+    {
+        case 'l': case 'd': return s.a + n * (s.b - s.a);
+        case 'h': case 'm': return s.a * std::pow (s.b / s.a, n);
+        case 'p': return n;
+        case 'f': return n * s.a;
+    }
+    return n;
+}
+
+std::string fmt (const char* f, double v)
+{
+    char buf[48];
+    std::snprintf (buf, sizeof (buf), f, v);
+    return buf;
+}
+
+std::string hzText (double f) { return f >= 1000.0 ? fmt ("%.2f kHz", f / 1000.0) : fmt ("%.0f Hz", f); }
+std::string msText (double v) { return v >= 1000.0 ? fmt ("%.2f s", v / 1000.0) : (v < 10.0 ? fmt ("%.1f ms", v) : fmt ("%.0f ms", v)); }
+
+// ------------------------------------------------------------- helpers -----
+struct Param
+{
+    const XType& t;
+    const FxSlot& s;
+    float operator() (int i) const { return val (t.p[(size_t) i], s.p[(size_t) i]); }
+    float n (int i) const { return clampf (s.p[(size_t) i], 0.0f, 1.0f); }
+};
+
+struct OnePole
+{
+    float a = 1.0f, z = 0.0f;
+    void setLp (double sr, float fc) { fc = clampf (fc, 5.0f, (float) sr * 0.45f); a = 1.0f - (float) std::exp (-2.0 * kPi * fc / sr); }
+    float lp (float x) { z += a * (x - z); return z; }
+    float hp (float x) { return x - lp (x); }
+};
+
+struct Svf
+{
+    float s1 = 0, s2 = 0, g = 0, k = 1;
+    void set (double sr, float fc, float q)
+    {
+        fc = clampf (fc, 10.0f, (float) sr * 0.45f);
+        g = (float) std::tan (kPi * fc / sr);
+        k = 1.0f / std::max (0.3f, q);
+    }
+    void run (float x, float& lp, float& bp, float& hp)
+    {
+        const float a1 = 1.0f / (1.0f + g * (g + k));
+        hp = (x - (g + k) * s1 - s2) * a1;
+        bp = g * hp + s1;
+        s1 = g * hp + bp;
+        lp = g * bp + s2;
+        s2 = g * bp + lp;
+    }
+};
+
+struct Bell
+{
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+    void set (double sr, double f, double gainDb, double q)
+    {
+        f = std::min (std::max (f, 10.0), sr * 0.45);
+        const double w0 = 2.0 * kPi * f / sr, cw = std::cos (w0), al = std::sin (w0) / (2.0 * std::max (q, 0.1));
+        const double A = std::pow (10.0, gainDb / 40.0);
+        const double a0 = 1 + al / A;
+        b0 = (1 + al * A) / a0; b1 = -2 * cw / a0; b2 = (1 - al * A) / a0; a1 = -2 * cw / a0; a2 = (1 - al / A) / a0;
+    }
+    float process (float x)
+    {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return (float) y;
+    }
+};
+
+struct DL   // delay line with a linearly interpolated tap
+{
+    std::vector<float> buf;
+    int w = 0;
+    void init (int n) { buf.assign ((size_t) std::max (n, 4) + 4, 0.0f); w = 0; }
+    void push (float x) { buf[(size_t) w] = x; if (++w >= (int) buf.size()) w = 0; }
+    float tap (float d) const   // d samples back, 0 = the newest sample
+    {
+        const int n = (int) buf.size();
+        d = clampf (d, 0.0f, (float) (n - 3));
+        const int i = (int) d;
+        const float f = d - (float) i;
+        int i0 = w - 1 - i; if (i0 < 0) i0 += n;
+        int i1 = i0 - 1;    if (i1 < 0) i1 += n;
+        return buf[(size_t) i0] + (buf[(size_t) i1] - buf[(size_t) i0]) * f;
+    }
+};
+
+struct Allpass
+{
+    DL d; float len = 1, g = 0.5f;
+    void init (int n, float gain) { d.init (n + 2); len = (float) n; g = gain; }
+    float process (float x)
+    {
+        const float z = d.tap (len - 1.0f);
+        const float v = x - g * z;
+        d.push (v);
+        return z + g * v;
+    }
+};
+
+void dcBlock (std::vector<float>& b)
+{
+    float x1 = 0, y1 = 0;
+    for (auto& v : b) { const float y = v - x1 + 0.995f * y1; x1 = v; y1 = y; v = y; }
+}
+
+inline float softLimit (float x) { return std::tanh (x); }
+
+// two-tap crossfaded pitch shifter; ratio may change per sample
+struct PitchShifter
+{
+    DL d; float ph = 0.0f; float window = 1024.0f;
+    void init (float win) { window = std::max (win, 32.0f); d.init ((int) window * 2 + 8); ph = 0.0f; }
+    float process (float x, float ratio)
+    {
+        d.push (x);
+        ph += (1.0f - ratio) / window;
+        ph -= std::floor (ph);
+        const float p2 = ph + 0.5f - std::floor (ph + 0.5f);
+        const float w1 = 0.5f - 0.5f * std::cos (kTwoPi * ph);
+        return w1 * d.tap (ph * window + 2.0f) + (1.0f - w1) * d.tap (p2 * window + 2.0f);
+    }
+};
+
+// radix 2 FFT
+using Cx = std::complex<double>;
+void fft (std::vector<Cx>& a, bool inverse)
+{
+    const size_t n = a.size();
+    for (size_t i = 1, j = 0; i < n; ++i)
+    {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) std::swap (a[i], a[j]);
+    }
+    for (size_t len = 2; len <= n; len <<= 1)
+    {
+        const double ang = 2.0 * kPi / (double) len * (inverse ? 1.0 : -1.0);
+        const Cx wl (std::cos (ang), std::sin (ang));
+        for (size_t i = 0; i < n; i += len)
+        {
+            Cx w (1.0, 0.0);
+            for (size_t k = 0; k < len / 2; ++k)
+            {
+                const Cx u = a[i + k], v = a[i + k + len / 2] * w;
+                a[i + k] = u + v; a[i + k + len / 2] = u - v;
+                w *= wl;
+            }
+        }
+    }
+    if (inverse) for (auto& v : a) v /= (double) n;
+}
+
+// ------------------------------------------------------------- the effects --
+void fxDelay (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const int N = (int) b.size();
+    const float timeS = P (0) * 0.001f * (float) sr;
+    const float fb = P (1);
+    const float pp = P (3), modAmt = P (4);
+    OnePole damp, lc;
+    damp.setLp (sr, P (2));
+    lc.setLp (sr, P (5));
+    const int maxD = (int) (1.2 * sr) + 64;
+    const int mode = s.mode;
+    DL a, c;
+    a.init (maxD); c.init (maxD);
+    std::vector<float> out ((size_t) N, 0.0f);
+    float env = 0.0f, ph = 0.0f;
+    const float envRel = std::exp (-1.0f / (0.12f * (float) sr));
+    std::vector<float> rev;
+    if (mode == 4) rev.assign ((size_t) std::max (16.0f, timeS) + 4, 0.0f);
+    int rw = 0;
+    for (int i = 0; i < N; ++i)
+    {
+        const float x = b[(size_t) i];
+        ph += 0.7f / (float) sr; ph -= std::floor (ph);
+        const float mod = std::sin (kTwoPi * ph) * modAmt * (mode == 1 ? 0.004f : 0.0015f) * (float) sr;
+        float y = 0.0f;
+        if (mode == 0 || mode == 1 || mode == 3)
+        {
+            const float d = a.tap (timeS + mod);
+            float in = x + damp.lp (d) * fb;
+            if (mode == 1) in = softLimit (in * 1.2f);
+            a.push (in);
+            y = d;
+            env = std::max (std::fabs (x), env * envRel);
+            if (mode == 3) y *= 1.0f - clampf (env * 3.0f, 0.0f, 1.0f) * 0.9f;
+        }
+        else if (mode == 2)   // dual: two lines that feed each other
+        {
+            const float d1 = a.tap (timeS + mod), d2 = c.tap (timeS * 0.75f + mod);
+            a.push (x + damp.lp (d2) * fb * (0.5f + 0.5f * pp));
+            c.push (d1 * fb + (1.0f - pp) * 0.0f + d2 * fb * (1.0f - pp) * 0.5f);
+            y = 0.5f * (d1 + d2);
+        }
+        else if (mode == 4)   // reverse: play the last chunk backwards, crossfaded
+        {
+            const int L = (int) rev.size();
+            rev[(size_t) rw] = x + damp.lp (y) * 0.0f;
+            const float pos = (float) rw / (float) L;
+            const int rd = (L - 1 - rw + L) % L;
+            const float w1 = std::sin ((float) kPi * pos);
+            y = rev[(size_t) rd] * w1;
+            if (++rw >= L) rw = 0;
+            y += damp.lp (out[(size_t) std::max (0, i - L)]) * fb * 0.5f;
+        }
+        else   // multi tap
+        {
+            float acc = 0.0f;
+            for (int k = 1; k <= 4; ++k) acc += a.tap (timeS * 0.25f * (float) k + mod) * (1.0f - 0.2f * (float) (k - 1));
+            a.push (x + damp.lp (a.tap (timeS + mod)) * fb);
+            y = acc * 0.5f;
+        }
+        out[(size_t) i] = lc.hp (y);
+    }
+    b = out;
+}
+
+void fxChorus (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const int N = (int) b.size();
+    const float rate = P (0), depth = P (1), fb = P (2), width = P (3);
+    const int mode = s.mode;
+    const int voices = mode == 3 ? 3 : (mode == 0 || mode == 2 ? 1 : 2);
+    const float base = (mode == 1 ? 8.0f : mode == 3 ? 15.0f : 12.0f) * 0.001f * (float) sr;
+    const float span = depth * (mode == 2 ? 0.006f : 0.005f) * (float) sr;
+    DL d; d.init ((int) (0.06 * sr));
+    float fbS = 0.0f;
+    std::vector<float> out ((size_t) N);
+    float ph[3] = { 0.0f, 0.0f, 0.0f };
+    for (int i = 0; i < N; ++i)
+    {
+        const float x = b[(size_t) i];
+        d.push (x + fbS * fb);
+        float acc = 0.0f;
+        for (int v = 0; v < voices; ++v)
+        {
+            const float off = voices == 1 ? 0.0f : (mode == 1 ? 0.5f * (float) v : (float) v / (float) voices) * std::min (width, 1.0f) + (width > 1.0f ? (width - 1.0f) * 0.1f * (float) v : 0.0f);
+            const float r = rate * (mode == 4 && v == 1 ? 1.37f : 1.0f);
+            ph[v] += r / (float) sr; ph[v] -= std::floor (ph[v]);
+            acc += d.tap (base + span * std::sin (kTwoPi * (ph[v] + off)));
+        }
+        acc /= (float) voices;
+        fbS = acc;
+        out[(size_t) i] = mode == 2 ? acc : acc;
+    }
+    b = out;
+}
+
+void fxFlanger (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const int N = (int) b.size();
+    const float rate = P (0), depth = P (1), width = P (3);
+    const int mode = s.mode;
+    float fb = P (2) * (mode == 1 ? -1.0f : 1.0f);
+    const float lo = 0.0001f * (float) sr;
+    const float hi = (0.0015f + 0.0055f * clampf (width * 0.5f + 0.25f, 0.0f, 1.0f) + 0.0f) * (float) sr;
+    DL d; d.init ((int) (0.02 * sr));
+    float ph = 0.0f, fbS = 0.0f;
+    std::vector<float> out ((size_t) N);
+    for (int i = 0; i < N; ++i)
+    {
+        const float x = b[(size_t) i];
+        ph += rate / (float) sr; ph -= std::floor (ph);
+        const float l1 = 0.5f + 0.5f * std::sin (kTwoPi * ph);
+        const float l2 = 0.5f + 0.5f * std::sin (kTwoPi * (ph + 0.25f));
+        const float lfo = mode == 3 ? 0.5f * (l1 + l2) : l1;
+        const float dly = lo + (hi - lo) * (1.0f - depth + depth * lfo) * (mode == 2 ? 1.0f : 1.0f);
+        d.push (x + fbS * fb);
+        const float m = d.tap (dly);
+        fbS = m;
+        out[(size_t) i] = mode == 2 ? 0.5f * (d.tap (hi * 0.5f) + m) : 0.5f * (x + m);
+    }
+    b = out;
+}
+
+void fxPhaser (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    static const int stagesFor[8] = { 2, 4, 6, 8, 10, 12, 4, 8 };
+    const int N = (int) b.size();
+    const int st = stagesFor[std::min (std::max (s.mode, 0), 7)];
+    const bool inv = s.mode >= 6;
+    const float rate = P (0), depth = P (1), fb = P (2), width = P (3);
+    float z1[12] = {}; float fbS = 0.0f, ph = 0.0f;
+    std::vector<float> out ((size_t) N);
+    const float fLo = 150.0f, fHi = 150.0f * std::pow (28.0f, clampf (0.35f + width * 0.35f, 0.0f, 1.0f));
+    for (int i = 0; i < N; ++i)
+    {
+        const float x = b[(size_t) i];
+        ph += rate / (float) sr; ph -= std::floor (ph);
+        const float lfo = 0.5f + 0.5f * std::sin (kTwoPi * ph);
+        const float f = fLo * std::pow (fHi / fLo, 1.0f - depth + depth * lfo);
+        const float t = std::tan ((float) kPi * std::min (f, (float) sr * 0.4f) / (float) sr);
+        const float c = (t - 1.0f) / (t + 1.0f);
+        float v = x + fbS * fb;
+        for (int k = 0; k < st; ++k)
+        {
+            const float y = c * v + z1[k];
+            z1[k] = v - c * y;
+            v = y;
+        }
+        fbS = v;
+        out[(size_t) i] = 0.5f * (x + (inv ? -v : v));
+    }
+    b = out;
+}
+
+void fxTremolo (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const int N = (int) b.size();
+    const float rate = P (0), depth = P (1), phase0 = s.p[2], smoothMs = P (3), swing = P (4);
+    const int mode = s.mode;
+    OnePole sm; sm.setLp (sr, 1000.0f / (kTwoPi * std::max (smoothMs, 0.3f)));
+    Rng rng (0x7e3a1u + (uint32_t) mode);
+    float ph = phase0, rndA = rng.uni(), rndB = rng.uni(), g = 1.0f;
+    const char* pat = kGatePat[std::min (15, (int) (phase0 * 15.999f))];
+    sm.z = 1.0f;
+    for (int i = 0; i < N; ++i)
+    {
+        ph += rate / (float) sr;
+        bool wrapped = false;
+        if (ph >= 1.0f) { ph -= std::floor (ph); wrapped = true; }
+        if (wrapped) { rndA = rndB; rndB = rng.uni(); }
+        float x = ph;
+        if (swing > 0.0f) x = ph < 0.5f ? ph / 0.5f * (0.5f + swing) : 0.5f + swing + (ph - 0.5f) / 0.5f * (0.5f - swing);
+        float l;   // 0..1, 1 = full level
+        switch (mode)
+        {
+            case 0: l = 0.5f + 0.5f * std::cos (kTwoPi * x); break;
+            case 1: l = 1.0f - std::fabs (2.0f * x - 1.0f) * 1.0f; l = 1.0f - l; l = 1.0f - l; l = x < 0.5f ? 1.0f - 2.0f * x : 2.0f * x - 1.0f; break;
+            case 2: l = x < 0.5f ? 1.0f : 0.0f; break;
+            case 3: l = 1.0f - x; break;
+            case 4: l = x; break;
+            case 5:
+            {
+                const int step = std::min (15, (int) (x * 16.0f));
+                const char c = pat[step];
+                l = c == '#' ? 1.0f : (c == '+' ? 0.45f : 0.0f);
+                break;
+            }
+            case 6: l = 0.5f + 0.5f * std::cos (kTwoPi * x); l = std::sqrt (l); break;
+            case 7: l = rndA; break;
+            default: l = rndA + (rndB - rndA) * (0.5f - 0.5f * std::cos ((float) kPi * x)); break;
+        }
+        const float target = 1.0f - depth * (1.0f - l);
+        g = sm.lp (target);
+        b[(size_t) i] *= g;
+    }
+}
+
+// feedback delay network used by Reverb and CloudSeed
+struct Fdn
+{
+    static constexpr int K = 8;
+    DL line[K];
+    float len[K] {}, gain[K] {};
+    OnePole damp[K];
+    Allpass diff[4];
+    DL pre; float preLen = 0;
+    DL early; float tapT[10] {}, tapG[10] {};
+    float earlyLevel = 0.0f;
+    float modDepth = 0.0f, modPh[K] {};
+    float modRate = 0.3f;
+    int diffN = 4;
+
+    void init (double sr, float sizeMul, float rt60, float dampHz, float diffuse, float preMs, float earlyLvl, float modAmt, uint32_t seed)
+    {
+        static const float base[K] = { 29.7f, 37.1f, 41.1f, 43.7f, 53.3f, 61.7f, 67.3f, 79.1f };
+        for (int i = 0; i < K; ++i)
+        {
+            len[i] = base[i] * 0.001f * (float) sr * sizeMul;
+            line[i].init ((int) len[i] + 64);
+            gain[i] = std::min (0.9996f, std::pow (10.0f, -3.0f * len[i] / ((float) sr * std::max (rt60, 0.05f))));
+            damp[i].setLp (sr, dampHz);
+            modPh[i] = (float) i / (float) K;
+        }
+        static const float dl[4] = { 5.0f, 6.9f, 10.3f, 13.1f };
+        for (int i = 0; i < 4; ++i) diff[i].init (std::max (2, (int) (dl[i] * 0.001f * (float) sr * (0.6f + 0.4f * sizeMul))), 0.25f + 0.45f * diffuse);
+        preLen = preMs * 0.001f * (float) sr;
+        pre.init ((int) preLen + 8);
+        Rng rng (seed);
+        early.init ((int) (0.12 * sr));
+        for (int i = 0; i < 10; ++i) { tapT[i] = rng.range (3.0f, 90.0f) * 0.001f * (float) sr * (0.5f + 0.5f * sizeMul); tapG[i] = rng.range (-1.0f, 1.0f) * (1.0f - (float) i * 0.07f); }
+        earlyLevel = earlyLvl;
+        modDepth = modAmt * 0.0012f * (float) sr;
+        (void) sr;
+    }
+
+    float process (float x, double sr)
+    {
+        pre.push (x);
+        float v = pre.tap (preLen);
+        early.push (v);
+        float e = 0.0f;
+        if (earlyLevel > 0.0f) for (int i = 0; i < 10; ++i) e += early.tap (tapT[i]) * tapG[i];
+        for (int i = 0; i < diffN; ++i) v = diff[i].process (v);
+        float o[K];
+        for (int i = 0; i < K; ++i)
+        {
+            float d = len[i];
+            if (modDepth > 0.0f) { modPh[i] += modRate * (0.7f + 0.1f * (float) i) / (float) sr; modPh[i] -= std::floor (modPh[i]); d += modDepth * std::sin (kTwoPi * modPh[i]); }
+            o[i] = line[i].tap (d);
+        }
+        // Hadamard mix
+        float h[K];
+        for (int i = 0; i < K; ++i) h[i] = o[i];
+        for (int step = 1; step < K; step <<= 1)
+            for (int i = 0; i < K; i += step * 2)
+                for (int j = i; j < i + step; ++j) { const float a = h[j], c = h[j + step]; h[j] = a + c; h[j + step] = a - c; }
+        const float norm = 0.35355339f;
+        float out = 0.0f;
+        for (int i = 0; i < K; ++i)
+        {
+            const float fbv = damp[i].lp (h[i] * norm) * gain[i];
+            line[i].push (v * 0.35f * ((i & 1) ? -1.0f : 1.0f) + fbv);
+            out += o[i] * ((i & 1) ? -1.0f : 1.0f);
+        }
+        return out * 0.35f + e * earlyLevel * 0.35f;
+    }
+};
+
+void fxReverb (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    static const float rt[9]   = { 2.8f, 0.7f, 1.8f, 7.0f, 1.4f, 0.4f, 2.2f, 2.2f, 40.0f };
+    static const float szm[9]  = { 1.0f, 0.6f, 0.8f, 1.7f, 0.85f, 0.45f, 1.0f, 1.0f, 1.2f };
+    static const float dmp[9]  = { 0.0f, 0.0f, -0.2f, 0.1f, 0.0f, 0.0f, 0.35f, -0.35f, 0.1f };
+    static const float erl[9]  = { 0.3f, 0.5f, 0.0f, 0.2f, 0.4f, 1.0f, 0.2f, 0.2f, 0.0f };
+    const int m = std::min (std::max (s.mode, 0), 8);
+    const float size = P (0), damp = clampf (P (1) + dmp[m], 0.0f, 1.0f), diffuse = P (2);
+    OnePole lc, hc; lc.setLp (sr, P (3)); hc.setLp (sr, P (4));
+    Fdn f;
+    const float dampHz = 16000.0f * std::pow (900.0f / 16000.0f, damp);
+    f.init (sr, szm[m] * (0.5f + size), rt[m] * (0.4f + size * 1.2f), dampHz, diffuse, 0.0f, erl[m], 0.0f, 0x5eed1u + (uint32_t) m);
+    const int tail = (int) (std::min (rt[m] * 1.4f, 3.0f) * (float) sr);
+    std::vector<float> out (b.size());
+    for (size_t i = 0; i < b.size(); ++i)
+    {
+        const float y = f.process (b[i], sr);
+        out[i] = hc.lp (lc.hp (y));
+    }
+    (void) tail;
+    b = out;
+}
+
+void fxCloudSeed (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    static const float szm[8] = { 1.1f, 1.3f, 0.7f, 0.9f, 1.8f, 1.5f, 0.5f, 1.9f };
+    static const float dmp[8] = { 0.25f, 0.0f, 0.0f, 0.05f, 0.1f, -0.1f, 0.0f, 0.1f };
+    static const float dif[8] = { 1.0f, 0.8f, 0.5f, 0.7f, 0.9f, 1.0f, 0.4f, 0.3f };
+    const int m = std::min (std::max (s.mode, 0), 7);
+    const float decayS = P (0) * 0.001f, size = P (1), damp = clampf (P (2) + dmp[m], 0.0f, 1.0f);
+    Fdn f;
+    const float dampHz = 16000.0f * std::pow (800.0f / 16000.0f, damp);
+    f.init (sr, szm[m] * (0.5f + size), decayS, dampHz, dif[m], P (3), P (5) * 1.5f, P (4), 0xc10d5u + (uint32_t) m);
+    f.modRate = 0.4f;
+    std::vector<float> out (b.size());
+    for (size_t i = 0; i < b.size(); ++i) out[i] = f.process (b[i], sr);
+    b = out;
+}
+
+// Convolution with a generated impulse response
+void fxConvolution (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    static const float lenS[8]  = { 0.5f, 1.6f, 1.2f, 3.0f, 0.9f, 0.45f, 1.0f, 0.3f };
+    static const float dens[8]  = { 0.9f, 0.9f, 1.0f, 0.8f, 0.85f, 0.9f, 0.9f, 0.6f };
+    const int m = std::min (std::max (s.mode, 0), 7);
+    const float size = P (0), decay = P (1), damp = P (2), preMs = P (3), diffuse = P (4), tone = P (5) / 100.0f;
+    const float seconds = std::min (3.0f, lenS[m] * (0.35f + 1.3f * size) * (0.4f + 1.2f * decay));
+    const int L = std::max (64, (int) (seconds * (float) sr));
+    std::vector<float> ir ((size_t) L);
+    Rng rng (0xc0a1u + (uint32_t) m);
+    const float tau = seconds / 6.9f;     // -60 dB at the end
+    float lp = 0.0f;
+    const float density = clampf (dens[m] * (0.25f + 0.75f * diffuse), 0.02f, 1.0f);
+    for (int i = 0; i < L; ++i)
+    {
+        const float t = (float) i / (float) sr;
+        float env = std::exp (-t / tau);
+        if (m == 5) env = std::exp (-(seconds - t) / tau);          // reverse: rises
+        if (m == 6) env = t < seconds * 0.45f ? 1.0f : 0.0f;         // gated
+        if (m == 2) env *= 1.0f + 0.5f * std::sin (t * 60.0f);       // plate shimmer
+        float n = rng.chance (density) ? rng.bipolar() : 0.0f;
+        const float c = clampf (1.0f - damp * (0.15f + 0.8f * (t / seconds)), 0.03f, 1.0f);   // darker with time
+        lp += c * (n - lp);
+        ir[(size_t) i] = lp * env;
+    }
+    ir[0] += 0.0f;
+    // tone: simple tilt on the IR
+    if (std::fabs (tone) > 0.01f)
+    {
+        OnePole t; t.setLp (sr, 1500.0f);
+        for (auto& v : ir) { const float l = t.lp (v); v = l * (1.0f - tone * 0.8f) + (v - l) * (1.0f + tone * 0.8f); }
+    }
+    // normalise the energy
+    double e = 0.0;
+    for (float v : ir) e += (double) v * v;
+    const float g = (float) (0.35 / std::sqrt (std::max (e, 1e-9)) * 1.8);
+    const int pre = (int) (preMs * 0.001f * (float) sr);
+    const int N = (int) b.size();
+    size_t sz = 1;
+    while (sz < (size_t) (N + L + 8)) sz <<= 1;
+    std::vector<Cx> A (sz), B (sz);
+    for (int i = 0; i < N; ++i) A[(size_t) i] = b[(size_t) i];
+    for (int i = 0; i < L; ++i) B[(size_t) i] = ir[(size_t) i] * g;
+    fft (A, false); fft (B, false);
+    for (size_t i = 0; i < sz; ++i) A[i] *= B[i];
+    fft (A, true);
+    for (int i = 0; i < N; ++i) b[(size_t) i] = i - pre >= 0 ? (float) A[(size_t) (i - pre)].real() : 0.0f;
+}
+
+// ------------------------------------------------------ saturation family ---
+float satShape (int mode, float x)
+{
+    switch (mode)
+    {
+        case 0:  return std::tanh (x + 0.15f * x * x) - 0.0f;                                   // tube: even harmonics
+        case 1:  return std::tanh (x * 0.9f);                                                    // tape (the roll off is done outside)
+        case 2:  return x / (1.0f + std::fabs (x * 0.6f));                                       // transformer
+        case 3:  return x >= 0.0f ? 1.0f - std::exp (-x) : -0.6f * (1.0f - std::exp (x));        // diode
+        case 4:  { const float y = std::tanh (x * 4.0f); return y * (0.8f + 0.2f * y); }         // fuzz
+        case 5:  { const float c = clampf (x, -1.5f, 1.5f); return c - c * c * c / 6.75f; }      // soft clip
+        case 6:  return clampf (x, -1.0f, 1.0f);                                                 // hard clip
+        case 7:  return 0.5f * x + 0.5f * std::fabs (x) * 0.9f;                                  // rectifier
+        case 8:  return std::sin (x * 1.5707963f * 1.4f);                                        // sine fold
+        case 9:  return x / std::sqrt (1.0f + x * x);                                            // rational
+        case 11: return 0.63662f * std::atan (x * 1.5707963f);                                   // arctan
+    }
+    return std::tanh (x);
+}
+
+void fxSaturator (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const float drive = db2lin (P (0)), tone = P (1) / 100.0f, bias = P (2) / 100.0f * 0.5f, outG = db2lin (P (3)), sag = P (5);
+    OnePole lc, tl, ex, ro; lc.setLp (sr, P (4)); tl.setLp (sr, 1800.0f); ex.setLp (sr, 3000.0f); ro.setLp (sr, 9000.0f);
+    const int mode = s.mode;
+    float env = 0.0f;
+    const float rel = std::exp (-1.0f / (0.08f * (float) sr));
+    for (auto& v : b)
+    {
+        float x = P (4) > 12.0f ? lc.hp (v) : v;
+        env = std::max (std::fabs (x * drive), env * rel);
+        const float g = drive / (1.0f + sag * 2.0f * env);
+        float y;
+        if (mode == 10)   // exciter: distort only the highs and add them back
+        {
+            const float hi = x - ex.lp (x);
+            y = x + satShape (9, hi * g * 2.0f) * 0.7f;
+        }
+        else
+        {
+            y = satShape (mode, x * g + bias) - satShape (mode, bias);
+            if (mode == 1) y = ro.lp (y);
+        }
+        // tone: tilt around 1.8 kHz
+        const float l = tl.lp (y);
+        y = l * (1.0f - tone * 0.7f) + (y - l) * (1.0f + tone * 0.7f);
+        v = y * outG * (mode == 10 ? 1.0f : 0.8f);
+    }
+    dcBlock (b);
+}
+
+void fxWaveshaper (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const float drive = db2lin (P (0)), bias = P (1) / 100.0f * 0.6f, outG = db2lin (P (2));
+    OnePole lp, lc; lp.setLp (sr, P (3)); lc.setLp (sr, P (4));
+    for (auto& v : b)
+    {
+        float x = (P (4) > 12.0f ? lc.hp (v) : v) * drive + bias;
+        float y;
+        switch (s.mode)
+        {
+            case 0: y = std::tanh (x) + 0.2f * std::sin (3.0f * x) * 0.0f; y = 1.5f * (x - x * x * x / 3.0f) * (std::fabs (x) < 1.0f ? 1.0f : 0.0f) + (std::fabs (x) >= 1.0f ? (x > 0 ? 1.0f : -1.0f) : 0.0f); break;
+            case 1:   // mirror: fold back into -1..1
+            {
+                float t = std::fmod (x + 1.0f, 4.0f); if (t < 0.0f) t += 4.0f;
+                y = t < 2.0f ? t - 1.0f : 3.0f - t;
+                break;
+            }
+            default: y = std::fabs (std::tanh (x)) * 2.0f - 0.5f; break;
+        }
+        v = lp.lp (y) * outG * 0.8f;
+    }
+    dcBlock (b);
+}
+
+void fxPlasma (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const float drive = db2lin (P (0)), asym = P (1) / 100.0f, girth = P (2), reso = P (4);
+    Svf f; const float fc = P (3);
+    f.set (sr, fc, 0.6f + reso * 9.0f);
+    OnePole low; low.setLp (sr, 180.0f);
+    const bool filt = fc < 19000.0f;
+    float lastRipple = 0.0f;
+    for (auto& v : b)
+    {
+        float x = v * drive;
+        x += asym * 0.6f * std::fabs (x) + asym * 0.15f;
+        float y;
+        switch (s.mode)
+        {
+            case 0: y = std::tanh (x); break;
+            case 1: y = clampf (x, -1.0f, 1.0f); break;
+            case 2: y = std::sin (x * 1.2f); break;
+            case 3: y = std::max (0.0f, std::tanh (x)); break;
+            case 4: y = std::tanh (x * 3.0f) * (0.85f + 0.15f * std::tanh (x * 3.0f)); break;
+            case 5: y = x >= 0.0f ? 1.0f - std::exp (-x) : -0.5f * (1.0f - std::exp (x)); break;
+            case 6: y = 0.63662f * std::atan (x); break;
+            case 7: y = x / std::sqrt (1.0f + x * x); break;
+            case 8: y = x >= 0.0f ? 1.0f - std::exp (-x) : std::exp (x) - 1.0f; break;
+            case 9: y = std::tanh (x) + 0.25f * std::sin (x * 9.0f) * std::tanh (std::fabs (x)); lastRipple = y; break;
+            case 10: { float t = std::fmod (x + 1.0f, 4.0f); if (t < 0.0f) t += 4.0f; y = t < 2.0f ? t - 1.0f : 3.0f - t; break; }
+            default: { const float c = clampf (x, -1.2f, 1.2f); y = c - c * c * c / 5.76f; break; }
+        }
+        y -= 0.0f;
+        if (girth > 0.0f) y += low.lp (y) * girth * 1.5f;
+        if (filt) { float lp, bp, hp; f.run (y, lp, bp, hp); y = lp; }
+        v = y * 0.7f;
+    }
+    (void) lastRipple;
+    dcBlock (b);
+}
+
+// ----------------------------------------------------------- unison & co ----
+void fxUnison (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const int voices = (int) std::lround (P (0));
+    const float detune = P (1), blend = P (2), drift = P (3), win = P (4) * 0.001f * (float) sr;
+    OnePole tone; tone.setLp (sr, P (5));
+    const int N = (int) b.size();
+    std::vector<float> out ((size_t) N, 0.0f);
+    Rng rng (0x4a1u + (uint32_t) s.mode * 31u);
+    float norm = 1.0f;
+    for (int v = 0; v < voices; ++v)
+    {
+        float cents;
+        const float pos = voices > 1 ? (float) v / (float) (voices - 1) * 2.0f - 1.0f : 0.0f;   // -1..1
+        switch (s.mode)
+        {
+            case 1:  cents = pos * detune * 1.0f * (1.0f + 0.3f * std::fabs (pos)); break;
+            case 2:  cents = (pos < 0 ? -1.0f : 1.0f) * detune * std::pow (std::fabs (pos), 0.6f) * 2.0f; break;
+            case 3:  { static const float oc[8] = { 0, 1200, -1200, 2400, -2400, 700, 0, 1900 }; cents = oc[v % 8] + pos * detune * 0.2f; break; }
+            default: cents = pos * detune; break;
+        }
+        if (voices % 2 == 1 && v == voices / 2) cents = 0.0f;
+        const float lvl = (std::fabs (pos) < 0.001f) ? 1.0f : blend;
+        PitchShifter ps; ps.init (win);
+        ps.ph = rng.uni();
+        float dph = rng.uni() * 6.28f;
+        const float drate = 0.3f + rng.uni() * 0.7f;
+        for (int i = 0; i < N; ++i)
+        {
+            dph += kTwoPi * drate / (float) sr;
+            const float c = cents + drift * std::sin (dph);
+            out[(size_t) i] += ps.process (b[(size_t) i], std::pow (2.0f, c / 1200.0f)) * lvl;
+        }
+        norm += (std::fabs (pos) < 0.001f) ? 0.0f : blend;
+    }
+    for (int i = 0; i < N; ++i) b[(size_t) i] = tone.lp (out[(size_t) i] / std::max (1.0f, norm * 0.7f));
+}
+
+void fxGranular (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const int N = (int) b.size();
+    const float pos = P (0), sizeMs = P (1), pitch = P (2), dens = P (3), tex = P (4), fb = P (5);
+    const float ratio = std::pow (2.0f, pitch / 12.0f);
+    const int grain = std::max (16, (int) (sizeMs * 0.001f * (float) sr));
+    std::vector<float> out ((size_t) N, 0.0f);
+    const std::vector<float> src = b;
+    Rng rng (0x61a2u + (uint32_t) s.mode);
+    if (s.mode == 2)   // pitch shifter
+    {
+        PitchShifter ps; ps.init ((float) grain);
+        for (int i = 0; i < N; ++i) out[(size_t) i] = ps.process (src[(size_t) i], ratio);
+    }
+    else if (s.mode == 3)   // looping delay with a pitch drift per pass
+    {
+        const int D = std::max (64, grain * 2);
+        DL d; d.init (D + 8);
+        OnePole dp; dp.setLp (sr, 18000.0f - tex * 15000.0f);
+        for (int i = 0; i < N; ++i)
+        {
+            const float y = d.tap ((float) D);
+            d.push (src[(size_t) i] + dp.lp (y) * (0.2f + 0.78f * fb));
+            out[(size_t) i] = y;
+        }
+    }
+    else
+    {
+        const bool freeze = s.mode == 1;
+        const int freezeAt = freeze ? std::min (N - 1, (int) (pos * (float) N * 0.5f)) : 0;
+        const float interval = std::max (4.0f, (float) grain / (0.5f + dens * 7.5f));
+        float nextG = 0.0f;
+        const int lookback = (int) (pos * 0.25f * (float) sr);
+        for (float t = 0.0f; t < (float) N; t += interval)
+        {
+            nextG = t;
+            const int start = (int) nextG;
+            const float jitter = (rng.bipolar() * tex);
+            const float gr = ratio * std::pow (2.0f, jitter * 0.5f * (std::fabs (pitch) < 0.01f ? 1.0f : 0.3f));
+            float readStart = freeze ? (float) freezeAt + jitter * (float) grain * 2.0f : (float) (start - lookback) + jitter * (float) grain;
+            for (int k = 0; k < grain && start + k < N; ++k)
+            {
+                const float w = 0.5f - 0.5f * std::cos (kTwoPi * (float) k / (float) grain);
+                const float rp = readStart + (float) k * gr;
+                const int i0 = (int) std::floor (rp);
+                if (i0 < 0 || i0 + 1 >= N) continue;
+                const float fr = rp - (float) i0;
+                out[(size_t) (start + k)] += (src[(size_t) i0] * (1.0f - fr) + src[(size_t) i0 + 1] * fr) * w;
+            }
+        }
+        const float norm = 1.0f / std::max (1.0f, (float) grain / interval * 0.6f);
+        for (auto& v : out) v *= norm * 1.2f;
+    }
+    if (fb > 0.0f && s.mode != 3)
+    {
+        const int D = std::max (16, grain);
+        for (int i = D; i < N; ++i) out[(size_t) i] += out[(size_t) (i - D)] * fb * 0.7f;
+    }
+    b = out;
+}
+
+// 63 tap Hilbert transformer for the frequency shifter
+void hilbert (const std::vector<float>& in, std::vector<float>& quad, std::vector<float>& delayed)
+{
+    constexpr int T = 63, H = T / 2;
+    float h[T];
+    for (int n = 0; n < T; ++n)
+    {
+        const int k = n - H;
+        const float w = 0.54f - 0.46f * std::cos (kTwoPi * (float) n / (float) (T - 1));
+        h[n] = (k % 2 == 0) ? 0.0f : (2.0f / ((float) kPi * (float) k)) * w;
+    }
+    const int N = (int) in.size();
+    quad.assign ((size_t) N, 0.0f); delayed.assign ((size_t) N, 0.0f);
+    for (int i = 0; i < N; ++i)
+    {
+        float a = 0.0f;
+        for (int n = 0; n < T; ++n) { const int j = i - n; if (j >= 0) a += h[n] * in[(size_t) j]; }
+        quad[(size_t) i] = a;
+        delayed[(size_t) i] = i - H >= 0 ? in[(size_t) (i - H)] : 0.0f;
+    }
+}
+
+void fxWarp (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const int N = (int) b.size();
+    const float amount = P (0), freq = P (1), shape = P (2), drive = db2lin (P (3)), release = P (4);
+    float ph = 0.0f;
+    if (s.mode == 3)   // frequency shifter (single sideband)
+    {
+        std::vector<float> q, d;
+        hilbert (b, q, d);
+        for (int i = 0; i < N; ++i)
+        {
+            ph += freq / (float) sr; ph -= std::floor (ph);
+            const float c = std::cos (kTwoPi * ph), sn = std::sin (kTwoPi * ph);
+            const float up = d[(size_t) i] * c - q[(size_t) i] * sn;
+            b[(size_t) i] = d[(size_t) i] * (1.0f - amount) + up * amount * drive;
+        }
+        return;
+    }
+    if (s.mode == 2)   // vocoder: the layer modulates a saw carrier
+    {
+        constexpr int B = 12;
+        Svf mod[B], car[B];
+        float env[B] = {};
+        const float rel = std::exp (-1.0f / ((0.002f + release * 0.08f) * (float) sr));
+        for (int k = 0; k < B; ++k)
+        {
+            const float f = 90.0f * std::pow (9000.0f / 90.0f, (float) k / (float) (B - 1));
+            mod[k].set (sr, f, 6.0f); car[k].set (sr, f, 6.0f);
+        }
+        std::vector<float> out ((size_t) N);
+        for (int i = 0; i < N; ++i)
+        {
+            ph += freq / (float) sr; ph -= std::floor (ph);
+            const float saw = 2.0f * ph - 1.0f, sq = ph < 0.5f ? 1.0f : -1.0f;
+            const float carrier = saw * (1.0f - shape) + sq * shape;
+            float acc = 0.0f;
+            for (int k = 0; k < B; ++k)
+            {
+                float l, bp, h;
+                mod[k].run (b[(size_t) i] * drive, l, bp, h);
+                env[k] = std::max (std::fabs (bp), env[k] * rel);
+                float l2, bp2, h2;
+                car[k].run (carrier, l2, bp2, h2);
+                acc += bp2 * env[k];
+            }
+            out[(size_t) i] = acc * 0.22f;
+        }
+        for (int i = 0; i < N; ++i) b[(size_t) i] = b[(size_t) i] * (1.0f - amount) + out[(size_t) i] * amount;
+        return;
+    }
+    for (int i = 0; i < N; ++i)
+    {
+        ph += freq / (float) sr; ph -= std::floor (ph);
+        float c = std::sin (kTwoPi * ph);
+        c = c * (1.0f - shape) + (c >= 0.0f ? 1.0f : -1.0f) * shape;
+        const float x = b[(size_t) i] * drive;
+        float y;
+        if (s.mode == 0)   // analog: diode ring modulator
+        {
+            const float a = x + c * 0.5f, d = x - c * 0.5f;
+            auto diode = [] (float v) { return v >= 0.0f ? v * v * 0.5f : 0.0f; };
+            y = (diode (a) - diode (d)) * 2.0f;
+        }
+        else y = x * c;
+        b[(size_t) i] = b[(size_t) i] * (1.0f - amount) + y * amount;
+    }
+}
+
+void fxFilterbank (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const float f1 = P (0), reso = P (1), resp = P (2), anti = P (3), drive = P (4);
+    const float f2 = f1 * std::pow (2.0f, P (5) / 12.0f);
+    const float q = 0.55f + reso * 11.0f;
+    const bool mirror = s.mode >= 3;
+    const int kind = s.mode % 3;   // 0 parallel, 1 series, 2 blend
+    Svf a, c; a.set (sr, f1, q); c.set (sr, f2, q);
+    const float pre = 1.0f + drive * 5.0f;
+    for (auto& v : b)
+    {
+        const float x = v;
+        const float xd = drive > 0.0f ? std::tanh (x * pre) / std::max (1.0f, pre * 0.6f) : x;
+        float l1, b1, h1, l2, b2, h2;
+        a.run (xd, l1, b1, h1);
+        float y;
+        if (kind == 1)
+        {
+            c.run (l1, l2, b2, h2);
+            y = mirror ? h2 : l2;
+        }
+        else
+        {
+            c.run (xd, l2, b2, h2);
+            const float second = mirror ? h2 : l2;
+            y = kind == 0 ? (l1 * (1.0f - resp) + second * resp) * 1.4f : (l1 + (second - l1) * resp);
+        }
+        v = (y - x * anti) / (1.0f + reso * 2.5f);
+    }
+}
+
+void fxConsole (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    static const float qs[4] = { 0.5f, 1.0f, 2.2f, 5.0f };
+    const float q = qs[s.mode % 4];
+    const bool eqFirst = s.mode >= 4;
+    Bell lo, hi;
+    lo.set (sr, P (0), P (1), q); hi.set (sr, P (2), P (3), q);
+    const float drive = 1.0f + P (4) * 4.0f, age = P (5);
+    OnePole ag; ag.setLp (sr, 16000.0f * std::pow (0.35f, age));
+    auto sat = [&] (float x) { return std::tanh (x * drive + 0.05f * age) / drive * (1.0f + 0.3f * (drive - 1.0f)); };
+    for (auto& v : b)
+    {
+        float y = v;
+        if (eqFirst) { y = hi.process (lo.process (y)); y = sat (y); }
+        else { y = sat (y); y = hi.process (lo.process (y)); }
+        v = ag.lp (y);
+    }
+    dcBlock (b);
+}
+
+void fxWaveguide (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    const float pitch = P (0), decayMs = P (1), dampHz = P (2), detune = P (3), excite = P (4), drive = P (5);
+    const int N = (int) b.size();
+    struct Res { DL d; OnePole damp; float len = 100, g = 0.9f, level = 1.0f; float sign = 1.0f; };
+    std::vector<Res> rs;
+    auto add = [&] (float hz, float level, float sign)
+    {
+        Res r;
+        r.len = std::max (4.0f, (float) sr / std::max (hz, 20.0f));
+        r.d.init ((int) r.len + 8);
+        r.damp.setLp (sr, dampHz);
+        r.g = std::min (0.9995f, std::pow (10.0f, -3.0f * r.len / ((float) sr * decayMs * 0.001f)));
+        r.level = level; r.sign = sign;
+        rs.push_back (std::move (r));
+    };
+    const float dt = std::pow (2.0f, detune / 1200.0f);
+    switch (s.mode)
+    {
+        case 0: add (pitch, 1.0f, 1.0f); break;
+        case 1: add (pitch, 1.0f, -1.0f); break;
+        case 2: add (pitch / dt, 0.7f, 1.0f); add (pitch * dt, 0.7f, 1.0f); break;
+        case 3: add (pitch, 1.0f, 1.0f); add (pitch * 1.5f / dt, 0.7f, 1.0f); break;
+        default: add (pitch, 1.0f, 1.0f); add (pitch * 2.0f * dt, 0.7f, 1.0f); break;
+    }
+    std::vector<float> out ((size_t) N, 0.0f);
+    for (int i = 0; i < N; ++i)
+    {
+        const float x = b[(size_t) i] * (0.2f + excite * 1.8f);
+        float acc = 0.0f;
+        for (auto& r : rs)
+        {
+            const float y = r.d.tap (r.len - 1.0f);
+            float fbv = r.damp.lp (y) * r.g * r.sign;
+            if (drive > 0.0f) fbv = std::tanh (fbv * (1.0f + drive * 3.0f)) / (1.0f + drive * 3.0f * 0.5f) * (1.0f + drive);
+            r.d.push (x + fbv);
+            acc += y * r.level;
+        }
+        out[(size_t) i] = acc * 0.3f;
+    }
+    b = out;
+}
+
+void fxSpectral (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    constexpr int W = 1024, HOP = 256, BINS = W / 2 + 1;
+    const float amount = P (0), tilt = P (1) / 100.0f, shift = P (2), lo = P (3), hi = P (4), floorv = P (5);
+    const int N = (int) b.size();
+    std::vector<float> in ((size_t) N + 2 * W, 0.0f), out ((size_t) N + 2 * W, 0.0f);
+    for (int i = 0; i < N; ++i) in[(size_t) i + W] = b[(size_t) i];
+    std::vector<float> win (W);
+    for (int i = 0; i < W; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (kTwoPi * (float) i / (float) W);
+    Rng rng (0x59ec7u);
+    std::vector<Cx> fr (W);
+    std::vector<double> frozen (BINS, 0.0);
+    bool haveFrozen = false;
+    const int freezeFrame = (int) ((0.05f + amount * 0.5f) * (float) N / HOP);
+    const float ratio = std::pow (2.0f, shift / 12.0f);
+    const int loBin = (int) (std::pow (clampf (lo, 0.0f, 1.0f), 2.0f) * 0.25f * BINS);
+    const int hiBin = BINS - (int) (std::pow (clampf (hi, 0.0f, 1.0f), 2.0f) * 0.9f * BINS);
+    int frame = 0;
+    for (int pos = 0; pos + W <= (int) in.size(); pos += HOP, ++frame)
+    {
+        for (int i = 0; i < W; ++i) fr[(size_t) i] = in[(size_t) (pos + i)] * win[(size_t) i];
+        fft (fr, false);
+        std::vector<double> mag (BINS), ph (BINS);
+        double mx = 1e-9;
+        for (int k = 0; k < BINS; ++k) { mag[(size_t) k] = std::abs (fr[(size_t) k]); ph[(size_t) k] = std::arg (fr[(size_t) k]); mx = std::max (mx, mag[(size_t) k]); }
+        std::vector<double> nm (BINS, 0.0), np = ph;
+        // magnitude processing
+        for (int k = 0; k < BINS; ++k)
+        {
+            const double f = (double) k * sr / W;
+            double m = mag[(size_t) k];
+            if (s.mode == 0)
+            {
+                const int src = (int) std::lround ((double) k / ratio);
+                m = (src >= 0 && src < BINS) ? mag[(size_t) src] : 0.0;
+                m *= std::pow (2.0, tilt * 4.0 * std::log2 (std::max (f, 20.0) / 1000.0) * 0.5);
+                if (k < loBin || k > hiBin) m = 0.0;
+                m = mag[(size_t) k] * (1.0 - amount) + m * amount;
+            }
+            else if (s.mode == 1)
+            {
+                if (frame <= freezeFrame || ! haveFrozen) frozen[(size_t) k] = mag[(size_t) k];
+                m = frame >= freezeFrame ? frozen[(size_t) k] : mag[(size_t) k];
+            }
+            else if (s.mode == 2)
+            {
+                const double th = mx * (0.002 + amount * amount * 0.25);
+                m = m < th ? 0.0 : m;
+            }
+            if (floorv > 0.0f && m < mx * floorv * 0.1) m = 0.0;
+            nm[(size_t) k] = m;
+        }
+        if (s.mode == 1 && frame >= freezeFrame) haveFrozen = true;
+        // phase processing
+        for (int k = 0; k < BINS; ++k)
+        {
+            if (s.mode == 3) np[(size_t) k] = 0.0;                                    // robot
+            else if (s.mode == 4) np[(size_t) k] = (rng.uni() * 2.0 - 1.0) * kPi;     // whisper
+            else if (s.mode == 1 && frame >= freezeFrame) np[(size_t) k] = (rng.uni() * 2.0 - 1.0) * kPi;
+        }
+        if (s.mode == 3 || s.mode == 4)
+            for (int k = 0; k < BINS; ++k) nm[(size_t) k] = mag[(size_t) k] * amount + (s.mode == 4 ? mag[(size_t) k] * (1.0 - amount) * 0.0 : 0.0) + nm[(size_t) k] * 0.0;
+        for (int k = 0; k < BINS; ++k)
+        {
+            const Cx c = std::polar (nm[(size_t) k], np[(size_t) k]);
+            fr[(size_t) k] = c;
+            if (k > 0 && k < W / 2) fr[(size_t) (W - k)] = std::conj (c);
+        }
+        fr[0] = Cx (fr[0].real(), 0.0); fr[(size_t) W / 2] = Cx (fr[(size_t) W / 2].real(), 0.0);
+        fft (fr, true);
+        for (int i = 0; i < W; ++i) out[(size_t) (pos + i)] += (float) fr[(size_t) i].real() * win[(size_t) i];
+    }
+    const float norm = 1.0f / 1.5f;
+    for (int i = 0; i < N; ++i)
+    {
+        float y = out[(size_t) i + W] * norm;
+        if (s.mode == 3 || s.mode == 4) y = y * amount + b[(size_t) i] * (1.0f - amount);
+        b[(size_t) i] = y;
+    }
+}
+} // namespace
+
+// ------------------------------------------------------------------ public --
+const FxTypeInfo& info (FxType t)
+{
+    static FxTypeInfo cache[kCount];
+    static bool built = false;
+    if (! built)
+    {
+        for (int i = 0; i < kCount; ++i)
+        {
+            const auto& x = kX[i];
+            auto& c = cache[i];
+            c.name = x.name; c.category = x.category; c.numParams = x.n;
+            for (int k = 0; k < kFxParams; ++k) c.paramNames[k] = x.p[k].name ? x.p[k].name : "";
+            c.numModes = x.nm;
+            for (int k = 0; k < 12; ++k) c.modeNames[k] = x.modes[k] ? x.modes[k] : "";
+        }
+        built = true;
+    }
+    return cache[std::min (std::max ((int) t - kFirst, 0), kCount - 1)];
+}
+
+std::string paramText (FxType t, int mode, int i, float n)
+{
+    const auto& x = X (t);
+    if (i < 0 || i >= x.n) return {};
+    const PS& p = x.p[(size_t) i];
+    const float v = val (p, n);
+    if (t == FxType::Tremolo && mode == 5 && i == 2) return kGateNames[std::min (15, (int) (clampf (n, 0.0f, 1.0f) * 15.999f))];
+    if (t == FxType::Unison && i == 0) return fmt ("%.0f", (double) std::lround (v));
+    switch (p.kind)
+    {
+        case 'l': { const bool dec = (p.b - p.a) <= 40.0f && std::string (p.unit) != "%"; std::string r = fmt (dec ? "%.1f" : "%.0f", v); if (p.unit[0]) r += std::string (" ") + p.unit; return r; }
+        case 'd': return fmt ("%+.1f dB", v);
+        case 'h': return hzText (v);
+        case 'm': return msText (v);
+        case 'p': return fmt ("%.0f %%", v * 100.0);
+        case 'f': return fmt ("%.0f %%", v * 100.0);
+    }
+    return {};
+}
+
+void setDefaults (FxSlot& s)
+{
+    const auto& x = X (s.type);
+    for (int i = 0; i < kFxParams; ++i) s.p[(size_t) i] = i < x.n ? x.p[(size_t) i].def : 0.5f;
+    s.mix = x.mix;
+    s.mode = 0;
+}
+
+void run (const FxSlot& s, std::vector<float>& b, double sr)
+{
+    if (b.empty()) return;
+    const XType& t = X (s.type);
+    const Param P { t, s };
+    switch (s.type)
+    {
+        case FxType::Delay:       fxDelay (s, P, b, sr); break;
+        case FxType::Chorus:      fxChorus (s, P, b, sr); break;
+        case FxType::Flanger:     fxFlanger (s, P, b, sr); break;
+        case FxType::Phaser:      fxPhaser (s, P, b, sr); break;
+        case FxType::Tremolo:     fxTremolo (s, P, b, sr); break;
+        case FxType::Reverb:      fxReverb (s, P, b, sr); break;
+        case FxType::Saturator:   fxSaturator (s, P, b, sr); break;
+        case FxType::Waveshaper:  fxWaveshaper (s, P, b, sr); break;
+        case FxType::Unison:      fxUnison (s, P, b, sr); break;
+        case FxType::Plasma:      fxPlasma (s, P, b, sr); break;
+        case FxType::Granular:    fxGranular (s, P, b, sr); break;
+        case FxType::Warp:        fxWarp (s, P, b, sr); break;
+        case FxType::Filterbank:  fxFilterbank (s, P, b, sr); break;
+        case FxType::Console:     fxConsole (s, P, b, sr); break;
+        case FxType::Convolution: fxConvolution (s, P, b, sr); break;
+        case FxType::CloudSeed:   fxCloudSeed (s, P, b, sr); break;
+        case FxType::Waveguide:   fxWaveguide (s, P, b, sr); break;
+        case FxType::Spectral:    fxSpectral (s, P, b, sr); break;
+        default: break;
+    }
+    for (auto& v : b) if (! std::isfinite (v)) v = 0.0f;
+}
+} // namespace fxextra
+} // namespace kf

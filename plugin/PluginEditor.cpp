@@ -426,24 +426,19 @@ void RackPanel::addKnob (Knob& k, std::function<void (kf::FxSlot&, float)> set, 
 void RackPanel::edit (std::function<void (kf::Rack&)> fn, bool undoable)
 {
     const int l = layer;
-    proc.edit ([l, fn] (kf::KickPatch& k) { fn (k.slots[(size_t) l].rack); }, undoable);
+    proc.edit ([l, fn] (kf::KickPatch& k) { fn (l < 0 ? k.masterRack : k.slots[(size_t) l].rack); }, undoable);
 }
 
 juce::Rectangle<int> RackPanel::rowRect (int i) const
 {
-    return { listCard.getX() + 10, listCard.getY() + 40 + i * 36, listCard.getWidth() - 20, 32 };
+    return { listCard.getX() + 10, listCard.getY() + 36 + i * 25, listCard.getWidth() - 20, 23 };
 }
 
 void RackPanel::showAddMenu()
 {
     if (rack().count >= kf::kRackSlots) return;
     juce::PopupMenu m;
-    std::vector<std::string> cats;
-    for (int t = 0; t < (int) kf::FxType::Count; ++t)
-    {
-        const std::string c = kf::fxTypeInfo ((kf::FxType) t).category;
-        if (std::find (cats.begin(), cats.end(), c) == cats.end()) cats.push_back (c);
-    }
+    std::vector<std::string> cats { "Distortion", "Analog / Console", "Filter / EQ", "Dynamics", "Modulation", "Delay / Reverb", "Creative" };
     for (const auto& c : cats)
     {
         juce::PopupMenu sub;
@@ -537,7 +532,7 @@ void RackPanel::paint (juce::Graphics& g)
 {
     using namespace theme;
     const auto& r = rack();
-    paintCard (g, listCard.toFloat(), "Layer " + juce::String (layer + 1) + " effects");
+    paintCard (g, listCard.toFloat(), layer < 0 ? juce::String ("Master rack") : "Layer " + juce::String (layer + 1) + " effects");
     paintCard (g, pageCard.toFloat(), sel < r.count ? juce::String (kf::fxTypeInfo (r.slots[(size_t) sel].type).name) : juce::String ("Effect"));
 
     if (r.count == 0)
@@ -2078,6 +2073,7 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     fxPage.addAndMakeVisible (*rackPanel);
     rackBox.addItem ("Master chain", 1);
     for (int i = 0; i < kf::kMaxSlots; ++i) rackBox.addItem ("Layer " + juce::String (i + 1), i + 2);
+    rackBox.addItem ("Master rack", kf::kMaxSlots + 2);
     rackBox.setSelectedId (1, juce::dontSendNotification);
     rackBox.onChange = [this] { showRack (rackBox.getSelectedId() - 1); };
     fxPage.addAndMakeVisible (rackBox);
@@ -2165,7 +2161,7 @@ void CetanuEditor::showPage (int p)
 
 void CetanuEditor::showRack (int item)
 {
-    if (item > 0) rackPanel->setLayer (item - 1);
+    if (item > 0) rackPanel->setLayer (item > kf::kMaxSlots ? -1 : item - 1);
     masterFx.setVisible (item == 0);
     rackPanel->setVisible (item > 0);
     repaint();
@@ -2220,6 +2216,10 @@ void CetanuEditor::refreshFromPatch()
     {
         const int n = proc.getPatch().slots[(size_t) i].rack.count;
         rackBox.changeItemText (i + 2, "Layer " + juce::String (i + 1) + (n > 0 ? "   (" + juce::String (n) + " FX)" : juce::String()));
+    }
+    {
+        const int n = p.masterRack.count;
+        rackBox.changeItemText (kf::kMaxSlots + 2, "Master rack" + (n > 0 ? "   (" + juce::String (n) + " FX)" : juce::String()));
     }
     wave.setData (proc.getRendered(), p);
     presetName.setButtonText (proc.getCurrentPresetName());

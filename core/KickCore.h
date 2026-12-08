@@ -60,10 +60,16 @@ struct Mseg
 
 // Factory synth sounds: the layers of the style patches, sorted by role (Punch, Crunch, Rumble, Transient, Tail)
 // ------------------------------------------------------------- layer FX ---
-// Every layer owns a small rack of effects (processed in order, before the layer is levelled).
-constexpr int kRackSlots = 8;
+// Every layer owns a rack of effects (processed in order, before the layer is levelled).
+constexpr int kRackSlots = 16;
 constexpr int kFxParams = 6;
-enum class FxType : int { Distortion = 0, BitCrush, Filter, Eq, Transient, Compressor, Comb, Clipper, Count };
+enum class FxType : int
+{
+    Distortion = 0, BitCrush, Filter, Eq, Transient, Compressor, Comb, Clipper,
+    Delay, Chorus, Flanger, Phaser, Tremolo, Reverb, Saturator, Waveshaper, Unison, Plasma,
+    Granular, Warp, Filterbank, Console, Convolution, CloudSeed, Waveguide, Spectral,
+    Count
+};
 
 struct FxTypeInfo
 {
@@ -72,7 +78,7 @@ struct FxTypeInfo
     int numParams;
     const char* paramNames[kFxParams];
     int numModes;
-    const char* modeNames[6];
+    const char* modeNames[12];
 };
 const FxTypeInfo& fxTypeInfo (FxType t);
 std::string fxParamText (FxType t, int mode, int param, float normalised);   // e.g. "12.0 dB"
@@ -199,6 +205,7 @@ struct KickPatch
 {
     std::array<SlotParams, kMaxSlots> slots;
     FxParams fx;
+    Rack masterRack;           // extra effects on the whole kick, after the master chain
 
     int styleIndex = 0;        // index into styleNames(); last entry is Free Build
     uint32_t rollSeed = 1;

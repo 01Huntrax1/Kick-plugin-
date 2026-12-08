@@ -3,6 +3,7 @@
 // common Mix / Trim controls. The meaning and the range of the knobs live in one place
 // (fxTypeInfo, mapping helpers, fxParamText) so the UI can stay generic.
 #include "KickCore.h"
+#include "KickFxExtra.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,7 +21,7 @@ inline float logmap (float p, float lo, float hi) { return lo * std::pow (hi / l
 inline float lin (float p, float lo, float hi) { return lo + (hi - lo) * clampf (p, 0.0f, 1.0f); }
 inline float bip (float p, float range) { return (clampf (p, 0.0f, 1.0f) - 0.5f) * 2.0f * range; }   // 0.5 = 0
 
-const FxTypeInfo kTypes[(int) FxType::Count] =
+const FxTypeInfo kTypes[(int) FxType::Delay] =
 {
     { "Distortion", "Distortion", 5, { "DRIVE", "TONE", "BIAS", "PRE HP", "LEVEL", "" },
       6, { "Soft", "Hard", "Fold", "Rectify", "Asym", "Tube" } },
@@ -30,7 +31,7 @@ const FxTypeInfo kTypes[(int) FxType::Count] =
     { "EQ",         "Filter / EQ", 6, { "LOW", "LOW FREQ", "MID", "MID FREQ", "MID Q", "HIGH" }, 0, {} },
     { "Transient",  "Dynamics", 3, { "ATTACK", "SUSTAIN", "SPEED", "", "", "" }, 0, {} },
     { "Compressor", "Dynamics", 5, { "THRESH", "RATIO", "ATTACK", "RELEASE", "MAKEUP", "" }, 0, {} },
-    { "Comb",       "Resonator", 3, { "FREQ", "FEEDBACK", "DAMP", "", "", "" }, 2, { "Positive", "Negative" } },
+    { "Comb",       "Creative", 3, { "FREQ", "FEEDBACK", "DAMP", "", "", "" }, 2, { "Positive", "Negative" } },
     { "Clipper",    "Distortion", 2, { "DRIVE", "CEILING", "", "", "", "" }, 3, { "Tanh", "Hard", "Cubic" } },
 };
 
@@ -288,7 +289,7 @@ void runEffect (const FxSlot& s, std::vector<float>& b, double sr)
         case FxType::Compressor:  fxCompressor (s, b, sr); break;
         case FxType::Comb:        fxComb (s, b, sr); break;
         case FxType::Clipper:     fxClipper (s, b, sr); break;
-        case FxType::Count:       break;
+        default:                  fxextra::run (s, b, sr); break;
     }
 }
 
@@ -305,12 +306,13 @@ std::string dbs (float d) { return fmt ("%+.1f dB", d); }
 
 const FxTypeInfo& fxTypeInfo (FxType t)
 {
-    return kTypes[std::min (std::max ((int) t, 0), (int) FxType::Count - 1)];
+    if ((int) t >= (int) FxType::Delay) return fxextra::info (t);
+    return kTypes[std::max ((int) t, 0)];
 }
 
 std::string fxParamText (FxType t, int mode, int i, float p)
 {
-    (void) mode;
+    if ((int) t >= (int) FxType::Delay) return fxextra::paramText (t, mode, i, p);
     switch (t)
     {
         case FxType::Distortion:
@@ -372,7 +374,7 @@ std::string fxParamText (FxType t, int mode, int i, float p)
             }
         case FxType::Clipper:
             return i == 0 ? fmt ("%.1f dB", lin (p, 0.0f, 24.0f)) : dbs (lin (p, -24.0f, 0.0f));
-        case FxType::Count: break;
+        default: break;
     }
     return {};
 }
@@ -391,7 +393,7 @@ FxSlot makeFxSlot (FxType t)
         case FxType::Compressor: s.p = { 0.6f, 0.4f, 0.25f, 0.4f, 0.2f, 0.5f }; break;
         case FxType::Comb:       s.p = { 0.3f, 0.6f, 0.3f, 0.5f, 0.5f, 0.5f }; s.mix = 0.5f; break;
         case FxType::Clipper:    s.p = { 0.25f, 1.0f, 0.5f, 0.5f, 0.5f, 0.5f }; break;
-        case FxType::Count: break;
+        default: fxextra::setDefaults (s); break;
     }
     return s;
 }
@@ -493,7 +495,8 @@ void randomizeRack (Rack& rack, uint32_t seed)
     const int n = rng.irange (1, 3);
     // kick friendly picks, weighted towards the useful ones
     static const FxType pool[] = { FxType::Distortion, FxType::Distortion, FxType::Clipper, FxType::Filter, FxType::Eq,
-                                   FxType::Transient, FxType::Compressor, FxType::Comb, FxType::BitCrush };
+                                   FxType::Transient, FxType::Compressor, FxType::Comb, FxType::BitCrush,
+                                   FxType::Saturator, FxType::Waveshaper, FxType::Plasma };
     for (int i = 0; i < n; ++i)
     {
         FxSlot s = makeFxSlot (pool[rng.irange (0, (int) (sizeof (pool) / sizeof (pool[0])) - 1)]);

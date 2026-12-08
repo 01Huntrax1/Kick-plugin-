@@ -193,7 +193,8 @@ class RackPanel : public juce::Component
 {
 public:
     explicit RackPanel (CetanuProcessor&);
-    void setLayer (int slot) { layer = juce::jlimit (0, kf::kMaxSlots - 1, slot); sel = 0; refresh(); }
+    void setLayer (int slot) { layer = juce::jlimit (-1, kf::kMaxSlots - 1, slot);   // -1 = the master rack
+        sel = 0; refresh(); }
     int getLayer() const { return layer; }
     void refresh();
     void paint (juce::Graphics&) override;
@@ -202,7 +203,7 @@ public:
 
 private:
     struct Knob { juce::Slider s; juce::Label l; };
-    const kf::Rack& rack() const { return proc.getPatch().slots[(size_t) layer].rack; }
+    const kf::Rack& rack() const { return layer < 0 ? proc.getPatch().masterRack : proc.getPatch().slots[(size_t) layer].rack; }
     juce::Rectangle<int> rowRect (int i) const;
     void addKnob (Knob&, std::function<void (kf::FxSlot&, float)> set, double lo, double hi, double step);
     void showAddMenu();
