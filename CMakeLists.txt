@@ -7,6 +7,18 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(CETANU_BUILD_PLUGIN "Build the JUCE plugin (needs network once, to fetch JUCE)" ON)
 option(CETANU_BUILD_TESTS  "Build core tests and the kickgen CLI" ON)
+option(CETANU_USE_CCACHE   "Use sccache / ccache when one is installed (CI sets its own launcher)" ON)
+
+# compiler cache: a rebuild only recompiles what changed, JUCE included
+if(CETANU_USE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER AND NOT CMAKE_GENERATOR MATCHES "Xcode|Visual Studio")
+    find_program(CETANU_CCACHE NAMES sccache ccache)
+    if(CETANU_CCACHE)
+        message(STATUS "Compiler cache: ${CETANU_CCACHE}")
+        set(CMAKE_C_COMPILER_LAUNCHER   ${CETANU_CCACHE})
+        set(CMAKE_CXX_COMPILER_LAUNCHER ${CETANU_CCACHE})
+        set(CMAKE_OBJCXX_COMPILER_LAUNCHER ${CETANU_CCACHE})
+    endif()
+endif()
 
 # ---- core: no JUCE dependency, tested from the command line -------------------
 add_library(kickcore STATIC core/KickCore.cpp core/KickRack.cpp core/KickFxExtra.cpp)

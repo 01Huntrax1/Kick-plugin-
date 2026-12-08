@@ -7,8 +7,17 @@ on:
   pull_request:
   workflow_dispatch:
 
+# a newer push makes the build of the older one pointless (release builds of a tag are never cancelled)
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 permissions:
   contents: write
+
+env:
+  JUCE_TAG: 8.0.6
+  SCCACHE_GHA_ENABLED: "true"
 
 jobs:
   build:
@@ -17,6 +26,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -24,14 +34,43 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+          sudo apt-get install -y ninja-build libasound2-dev libxrandr-dev libxinerama-dev libxcursor-dev \
             libgl1-mesa-dev libfontconfig1-dev libfreetype-dev libx11-dev xvfb
 
+      # JUCE is fetched once and cached, so a build does not clone it again
+      - name: Cache JUCE
+        id: juce
+        uses: actions/cache@v4
+        with:
+          path: JUCE
+          key: juce-${{ env.JUCE_TAG }}
+      - name: Get JUCE
+        if: steps.juce.outputs.cache-hit != 'true'
+        shell: bash
+        run: git clone --depth 1 --branch "$JUCE_TAG" https://github.com/juce-framework/JUCE.git JUCE
+
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # compiled objects are cached between runs: JUCE and the engine only rebuild when they changed
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache \
+            -DFETCHCONTENT_SOURCE_DIR_JUCE="$GITHUB_WORKSPACE/JUCE"
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --parallel
+
+      - name: Cache statistics
+        if: always()
+        run: sccache --show-stats
 
       - name: Test (Linux, virtual display)
         if: runner.os == 'Linux'

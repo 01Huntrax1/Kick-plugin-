@@ -43,7 +43,7 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure      # on Linux headless: xvfb-run -a ctest ...
 ```
 
-JUCE is fetched automatically on the first configure. Plugins end up in `build/Cetanu_artefacts/Release/`. GitHub Actions builds macOS, Windows and Linux on every push.
+JUCE is fetched automatically on the first configure. Plugins end up in `build/Cetanu_artefacts/Release/`. If `sccache` or `ccache` is installed, CMake uses it automatically (`-DCETANU_USE_CCACHE=OFF` to skip). Use `-G Ninja` for faster builds and `-DFETCHCONTENT_SOURCE_DIR_JUCE=<path>` to build against a JUCE checkout you already have. GitHub Actions builds macOS, Windows and Linux on every push with a compiler cache (sccache) and a cached JUCE; a newer push cancels the older build.
 
 Only want the engine and tests (no JUCE, no network)?
 
