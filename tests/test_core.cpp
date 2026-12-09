@@ -350,13 +350,13 @@ int main()
             auto withFx = [&] (kf::FxSlot fx) { auto sl = base2.slots[0]; sl.rack.slots[0] = fx; sl.rack.count = 1; return kf::renderSlot (sl, sr); };
             // equalizer: a boost shows in the response and changes the sound
             auto eq = kf::makeFxSlot (kf::FxType::Equalizer);
-            eq.data[1 * 6 + 3] = 9.0f;     // band 2 (bell 400 Hz) +9 dB
-            CHECK (std::fabs (kf::fxextra::eqResponseDb (eq.data, 400.0f, sr) - 9.0f) < 0.3f, "equalizer response at the band");
-            CHECK (std::fabs (kf::fxextra::eqResponseDb (eq.data, 12000.0f, sr)) < 1.0f, "equalizer is flat far away");
+            eq.data[1 * kf::fxextra::kEqStride + 3] = 9.0f;     // band 2 (bell 400 Hz) +9 dB
+            CHECK (std::fabs (kf::fxextra::eqResponseDb (eq, 400.0f, sr) - 9.0f) < 0.3f, "equalizer response at the band");
+            CHECK (std::fabs (kf::fxextra::eqResponseDb (eq, 12000.0f, sr)) < 1.0f, "equalizer is flat far away");
             CHECK (withFx (eq) != layer, "equalizer changes the sound");
             auto cut = kf::makeFxSlot (kf::FxType::Equalizer);
-            cut.data[0] = 1; cut.data[1] = (float) kf::fxextra::EqLowCut; cut.data[2] = 1000.0f; cut.data[4] = 0.707f; cut.data[5] = 4;   // low cut 24 dB
-            CHECK (kf::fxextra::eqResponseDb (cut.data, 100.0f, sr) < -30.0f && kf::fxextra::eqResponseDb (cut.data, 8000.0f, sr) > -1.0f, "equalizer low cut slope");
+            cut.data[0] = 1; cut.data[1] = (float) kf::fxextra::EqLowCut24; cut.data[2] = 1000.0f; cut.data[4] = 0.707f;   // low cut 24 dB
+            CHECK (kf::fxextra::eqResponseDb (cut, 100.0f, sr) < -30.0f && kf::fxextra::eqResponseDb (cut, 8000.0f, sr) > -1.0f, "equalizer low cut slope");
             // filters: low pass response falls, polarity flips, phaser notches
             auto lp = kf::makeFxSlot (kf::FxType::Filters);
             lp.mode = 3; lp.p[0] = 0.5f; lp.p[5] = 1.0f;
@@ -416,7 +416,7 @@ int main()
             const auto& orack = old.slots[0].rack;
             CHECK (orack.count >= 4 && orack.slots[0].type == kf::FxType::Filters && orack.slots[0].mode == 3 && orack.slots[1].type == kf::FxType::Equalizer
                    && orack.slots[2].type == kf::FxType::TransientShaper && orack.slots[3].type == kf::FxType::Filters && orack.slots[3].mode == 1, "old effects are replaced");
-            CHECK (std::fabs (kf::fxextra::eqResponseDb (orack.slots[1].data, 40.0f, sr)) > 3.0f, "old EQ settings carried over");
+            CHECK (std::fabs (kf::fxextra::eqResponseDb (orack.slots[1], 40.0f, sr)) > 3.0f, "old EQ settings carried over");
             kf::KickPatch again;
             CHECK (kf::deserializePatch (kf::serializePatch (old), again) && again.slots[0].rack.slots[1].data == orack.slots[1].data, "effect data round trip");
         }
@@ -500,6 +500,41 @@ int main()
         for (int i = 0; i <= 1000; ++i) { const float v = kf::fxextra::curveAt (t, (float) i / 1000.0f); lo = std::min (lo, v); hi = std::max (hi, v); }
         CHECK (lo >= 0.0f && hi <= 1.0f, "curveAt range");
         CHECK (std::fabs (kf::fxextra::curveAt (std::vector<float> (64, 0.5f), 0.37f) - 0.5f) < 1e-6f, "flat curve is unity");
+    }
+    {   // Equalizer: every band type, harmonics, combs, presets, upgrade of the first layout
+        const auto base3 = kf::makeStylePatch (1, 4);
+        const auto layer3 = kf::renderSlot (base3.slots[0], sr);
+        for (int ty = 0; ty < kf::fxextra::kEqTypes; ++ty)
+        {
+            auto e = kf::makeFxSlot (kf::FxType::Equalizer);
+            for (int b = 0; b < 4; ++b) e.data[(size_t) (b * kf::fxextra::kEqStride)] = 0.0f;
+            kf::fxextra::eqSetBand (e.data, 0, ty, 600.0f, 8.0f, 1.2f, ty == 0 ? 3 : 0);
+            auto sl = base3.slots[0]; sl.rack.slots[0] = e; sl.rack.count = 1;
+            const auto out = kf::renderSlot (sl, sr);
+            CHECK (finiteAll (out) && peak (out) <= 1.0001f, "eq type %s renders finite", kf::fxextra::eqTypeName (ty));
+            const auto curve = kf::fxextra::eqResponseCurve (e, 64, sr);
+            CHECK (finiteAll (curve), "eq type %s response finite", kf::fxextra::eqTypeName (ty));
+            if (ty != kf::fxextra::EqAllPass) CHECK (out != layer3, "eq type %s changes the sound", kf::fxextra::eqTypeName (ty));
+        }
+        auto he = kf::makeFxSlot (kf::FxType::Equalizer);
+        kf::fxextra::eqSetBand (he.data, 4, kf::fxextra::EqBell, 200.0f, 6.0f, 4.0f, 3, 0.8f, 0);
+        CHECK (kf::fxextra::eqResponseDb (he, 400.0f, sr) > 1.0f, "harmonic of the bell at 2f (%.2f dB)", kf::fxextra::eqResponseDb (he, 400.0f, sr));
+        kf::fxextra::eqSetBand (he.data, 5, kf::fxextra::EqCombFf, 500.0f, 12.0f, 1.0f);
+        const auto cc = kf::fxextra::eqResponseCurve (he, 200, sr, 5);
+        float cmin = 99, cmax = -99; for (float v : cc) { cmin = std::min (cmin, v); cmax = std::max (cmax, v); }
+        CHECK (cmax - cmin > 6.0f, "comb has peaks and notches");
+        he.p[0] = 1.0f;
+        CHECK (kf::fxextra::eqResponseDb (he, 5000.0f, sr) > 17.0f, "output gain at +18 dB");
+        for (int pr = 0; pr < kf::fxextra::kEqPresets; ++pr)
+        {
+            auto pe = kf::makeFxSlot (kf::FxType::Equalizer);
+            kf::fxextra::eqPreset (pr, pe.data);
+            CHECK (finiteAll (kf::fxextra::eqResponseCurve (pe, 64, sr)), "eq preset %d", pr);
+        }
+        auto old = kf::makeFxSlot (kf::FxType::Equalizer);
+        old.data.assign (48, 0.0f); old.data[0] = 1; old.data[1] = 3; old.data[2] = 1000; old.data[4] = 0.7f; old.data[5] = 4;   // first version: low cut 24 dB
+        kf::fxextra::eqUpgrade (old);
+        CHECK (old.data.size() == (size_t) (kf::fxextra::kEqBands * kf::fxextra::kEqStride) && (int) old.data[1] == kf::fxextra::EqLowCut24 && std::fabs (old.p[1] - 0.5f) < 1e-6f, "first version equalizer is upgraded");
     }
     {   // Curve Shaper points: bake, read back, fit presets, drive the effect
         using kf::fxextra::CurveNode;

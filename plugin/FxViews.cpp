@@ -105,55 +105,64 @@ float dataAt (const kf::FxSlot* x, int i, float def)
 } // namespace
 
 // =============================================================== Equalizer ===
+namespace
+{
+constexpr double kEqDbRange = 24.0;
+
+juce::Colour eqTypeColour (int t)
+{
+    using namespace kf::fxextra;
+    if (t == EqBell) return juce::Colour (0xffe0503a);
+    if (t == EqLowShelf || t == EqHighShelf || t == EqLowShelf6 || t == EqHighShelf6 || t == EqLowShelf24 || t == EqHighShelf24) return juce::Colour (0xff40b0e0);
+    if (t == EqLowCut12 || t == EqLowCut24 || t == EqLowCut48 || t == EqLowCut6 || t == EqHighCut12 || t == EqHighCut24 || t == EqHighCut48 || t == EqHighCut6) return juce::Colour (0xffe0b030);
+    if (t == EqCombFf || t == EqCombFb) return juce::Colour (0xffc080f0);
+    if (t == EqBandPass || t == EqBandPass24 || t == EqBandPassFlat || t == EqFormant) return juce::Colour (0xff60d090);
+    return juce::Colour (0xffe8e8e8);
+}
+} // namespace
+
 EqPanel::EqPanel (FxContext& ctx) : c (ctx)
 {
-    static const char* const tn[6] = { "BELL", "LOW SHELF", "HIGH SHELF", "LOW CUT", "HIGH CUT", "NOTCH" };
-    static const char* const sn[5] = { "AUTO", "6", "12", "18", "24" };
-    for (int i = 0; i < 6; ++i)
+    auto setup = [this] (juce::Slider& s, double lo, double hi, double step, int k, const char* name, std::function<juce::String (double)> fmt)
     {
-        typeBtn[i].setButtonText (tn[i]);
-        typeBtn[i].setClickingTogglesState (true);
-        typeBtn[i].setRadioGroupId (4410);
-        typeBtn[i].onClick = [this, i] { if (! updating) setBand (sel, 1, (float) i, true); };
-        addAndMakeVisible (typeBtn[i]);
-    }
-    for (int i = 0; i < 5; ++i)
-    {
-        slopeBtn[i].setButtonText (sn[i]);
-        slopeBtn[i].setClickingTogglesState (true);
-        slopeBtn[i].setRadioGroupId (4411);
-        slopeBtn[i].onClick = [this, i] { if (! updating) setBand (sel, 5, (float) i, true); };
-        addAndMakeVisible (slopeBtn[i]);
-    }
-    auto setup = [this] (juce::Slider& s, juce::Label& l, const char* name, double lo, double hi, double step, int k)
-    {
-        s.setSliderStyle (juce::Slider::LinearHorizontal);
-        s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 70, 18);
+        s.setSliderStyle (juce::Slider::LinearBar);
+        s.setTextBoxIsEditable (false);
         s.setRange (lo, hi, step);
+        s.textFromValueFunction = [name, fmt] (double v) { return juce::String (name) + "  " + fmt (v); };
         s.onDragStart = [this] { c.checkpoint(); };
         s.onValueChange = [this, &s, k] { if (! updating) setBand (sel, k, (float) s.getValue(), false); };
-        l.setText (name, juce::dontSendNotification);
-        l.setFont (theme::condensed (11.0f));
-        l.setColour (juce::Label::textColourId, theme::dim);
         addAndMakeVisible (s);
-        addAndMakeVisible (l);
     };
-    setup (freq, fl, "FREQ", 20.0, 20000.0, 0.1, 2);
+    setup (freq, 20.0, 20000.0, 0.1, 2, "FREQ", [] (double v) { return v >= 1000.0 ? juce::String (v / 1000.0, 2) + " k" : juce::String (v, 0) + " Hz"; });
     freq.setSkewFactorFromMidPoint (1000.0);
-    freq.textFromValueFunction = [] (double v) { return v >= 1000.0 ? juce::String (v / 1000.0, 2) + " k" : juce::String (v, 0) + " Hz"; };
-    setup (gain, gl, "GAIN", -18.0, 18.0, 0.1, 3);
-    gain.textFromValueFunction = [] (double v) { return juce::String (v, 1) + " dB"; };
+    setup (gain, -24.0, 24.0, 0.1, 3, "GAIN", [] (double v) { return juce::String (v, 1) + " dB"; });
     gain.setDoubleClickReturnValue (true, 0.0);
-    setup (q, ql, "Q", 0.2, 12.0, 0.01, 4);
+    setup (q, 0.1, 30.0, 0.01, 4, "Q", [] (double v) { return juce::String (v, 2); });
     q.setSkewFactorFromMidPoint (1.0);
     q.setDoubleClickReturnValue (true, 1.0);
+    setup (harm, 0.0, 16.0, 1.0, 5, "HARMONICS", [] (double v) { return juce::String ((int) v); });
+    setup (fall, 0.0, 1.0, 0.01, 6, "FALLOFF", [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + " %"; });
+    fall.setDoubleClickReturnValue (true, 0.5);
+    typeBtn.onClick = [this] { typeMenu(); };
+    hsetBtn.onClick = [this]
+    {
+        juce::PopupMenu m;
+        const char* n[] = { "All harmonics", "Odd harmonics (3f, 5f ...)", "Even harmonics (2f, 4f ...)" };
+        for (int i = 0; i < 3; ++i) m.addItem (i + 1, n[i], true, (int) std::lround (get (sel, 7)) == i);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&hsetBtn), [this] (int r) { if (r > 0) { c.checkpoint(); setBand (sel, 7, (float) (r - 1), false); refresh(); } });
+    };
+    onBtn.setClickingTogglesState (true);
+    onBtn.onClick = [this] { if (! updating && used (sel)) { c.checkpoint(); setBand (sel, 0, onBtn.getToggleState() ? 1.0f : -1.0f, false); refresh(); } };
+    delBtn.onClick = [this] { if (used (sel)) { c.checkpoint(); setBand (sel, 0, 0.0f, false); refresh(); } };
+    addBtn.onClick = [this] { addMenu(); };
+    presetBtn.onClick = [this] { presetMenu(); };
+    for (auto* b : { &typeBtn, &hsetBtn, &onBtn, &delBtn, &addBtn, &presetBtn }) addAndMakeVisible (*b);
 }
 
 float EqPanel::get (int b, int k) const
 {
-    const auto* x = c.slot();
-    static const float defs[6] = { 0, 0, 1000, 0, 1, 0 };
-    return dataAt (x, b * kf::fxextra::kEqStride + k, defs[k]);
+    static const float defs[8] = { 0, 0, 1000, 0, 1, 0, 0.5f, 0 };
+    return dataAt (c.slot(), b * kf::fxextra::kEqStride + k, defs[k]);
 }
 
 void EqPanel::setBand (int b, int k, float v, bool undoable)
@@ -166,46 +175,61 @@ void EqPanel::setBand (int b, int k, float v, bool undoable)
     }, undoable);
 }
 
-float EqPanel::xOf (float hz) const { return xForHz (hz, graph); }
-float EqPanel::hzOf (float x) const { return hzForX (x, graph); }
-float EqPanel::yOf (float db) const { return (float) graph.getCentreY() - db / 18.0f * (float) graph.getHeight() * 0.5f; }
-float EqPanel::dbOf (float y) const { return juce::jlimit (-18.0f, 18.0f, ((float) graph.getCentreY() - y) / ((float) graph.getHeight() * 0.5f) * 18.0f); }
-
-int EqPanel::hit (juce::Point<int> p) const
+int EqPanel::firstFree() const
 {
+    for (int b = 0; b < kf::fxextra::kEqBands; ++b) if (! used (b)) return b;
+    return -1;
+}
+
+void EqPanel::addBand (int type, double hz, double db)
+{
+    const int b = firstFree();
+    if (b < 0) return;
+    c.checkpoint();
+    const bool comb = kf::fxextra::eqIsComb (type);
+    c.edit ([=] (kf::FxSlot& x) { kf::fxextra::eqSetBand (x.data, b, type, (float) hz, (float) (comb && db == 0.0 ? 6.0 : db), type == 0 ? 1.0f : 0.707f); }, false);
+    sel = b;
+    refresh();
+}
+
+float EqPanel::xOf (double hz) const { return xForHz ((float) hz, graph.reduced (2, 0)); }
+double EqPanel::hzOf (float x) const { return hzForX (x, graph.reduced (2, 0)); }
+float EqPanel::yOf (double db) const { return (float) graph.getCentreY() - (float) (juce::jlimit (-kEqDbRange, kEqDbRange, db) / kEqDbRange) * (float) graph.getHeight() * 0.5f; }
+double EqPanel::dbOf (float y) const { return juce::jlimit (-kEqDbRange, kEqDbRange, ((double) graph.getCentreY() - y) / ((double) graph.getHeight() * 0.5) * kEqDbRange); }
+
+juce::Point<float> EqPanel::nodeOf (int b) const
+{
+    const auto sc = kf::fxextra::eqScale (*c.slot());
+    const int type = (int) std::lround (get (b, 1));
+    return { xOf (get (b, 2) * sc.shift), yOf (kf::fxextra::eqHasGain (type) ? get (b, 3) * sc.gain : 0.0) };
+}
+
+int EqPanel::hit (juce::Point<float> p) const
+{
+    if (! c.slot()) return -1;
     int best = -1;
     float bd = 12.0f * 12.0f;
     for (int b = 0; b < kf::fxextra::kEqBands; ++b)
     {
-        if (! on (b)) continue;
-        const int type = (int) std::lround (get (b, 1));
-        const float gy = (type == kf::fxextra::EqBell || type == kf::fxextra::EqLowShelf || type == kf::fxextra::EqHighShelf) ? get (b, 3) : 0.0f;
-        const float dx = xOf (get (b, 2)) - (float) p.x, dy = yOf (gy) - (float) p.y;
-        if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = b; }
+        if (! used (b)) continue;
+        const float d = nodeOf (b).getDistanceSquaredFrom (p);
+        if (d < bd) { bd = d; best = b; }
     }
     return best;
 }
 
-void EqPanel::refresh()
+juce::Rectangle<int> EqPanel::chipRect (int slot) const { return { chipRow.getX() + slot * 28, chipRow.getY(), 26, chipRow.getHeight() }; }
+
+int EqPanel::chipAt (juce::Point<int> p) const
 {
-    const auto* x = c.slot();
-    if (! x) return;
-    const juce::ScopedValueSetter<bool> guard (updating, true);
-    curve = kf::fxextra::eqResponseCurve (x->data, 240, c.sr);
-    const int type = (int) std::lround (get (sel, 1));
-    for (int i = 0; i < 6; ++i) typeBtn[i].setToggleState (i == type, juce::dontSendNotification);
-    const int slope = (int) std::lround (get (sel, 5));
-    for (int i = 0; i < 5; ++i) slopeBtn[i].setToggleState (i == slope, juce::dontSendNotification);
-    freq.setValue (get (sel, 2), juce::dontSendNotification);
-    gain.setValue (get (sel, 3), juce::dontSendNotification);
-    q.setValue (get (sel, 4), juce::dontSendNotification);
-    const bool cut = type == kf::fxextra::EqLowCut || type == kf::fxextra::EqHighCut;
-    const bool flatGain = cut || type == kf::fxextra::EqNotch;
-    for (auto& b : slopeBtn) b.setVisible (cut);
-    gain.setEnabled (! flatGain);
-    gl.setAlpha (flatGain ? 0.4f : 1.0f);
-    for (auto* s : { &freq, &gain, &q }) s->updateText();
-    repaint();
+    int slot = 0;
+    for (int b = 0; b < kf::fxextra::kEqBands; ++b)
+    {
+        if (! used (b)) continue;
+        if (chipRect (slot).contains (p)) return b;
+        ++slot;
+    }
+    return -1;
 }
 
 void EqPanel::signalsChanged()
@@ -214,126 +238,276 @@ void EqPanel::signalsChanged()
     repaint();
 }
 
+void EqPanel::refresh()
+{
+    const auto* x = c.slot();
+    if (! x) return;
+    const juce::ScopedValueSetter<bool> guard (updating, true);
+    if (! used (sel)) { sel = -1; for (int b = 0; b < kf::fxextra::kEqBands; ++b) if (used (b)) { sel = b; break; } }
+    curve = kf::fxextra::eqResponseCurve (*x, 240, c.sr);
+    bandCurve = sel >= 0 && on (sel) ? kf::fxextra::eqResponseCurve (*x, 240, c.sr, sel) : std::vector<float>();
+    const bool v = sel >= 0;
+    const int type = v ? (int) std::lround (get (sel, 1)) : 0;
+    typeBtn.setButtonText (v ? kf::fxextra::eqTypeName (type) : "-");
+    static const char* const hs[] = { "ALL", "ODD", "EVEN" };
+    hsetBtn.setButtonText (v ? hs[juce::jlimit (0, 2, (int) std::lround (get (sel, 7)))] : "-");
+    onBtn.setToggleState (v && on (sel), juce::dontSendNotification);
+    freq.setValue (get (std::max (sel, 0), 2), juce::dontSendNotification);
+    gain.setValue (get (std::max (sel, 0), 3), juce::dontSendNotification);
+    q.setValue (get (std::max (sel, 0), 4), juce::dontSendNotification);
+    harm.setValue (get (std::max (sel, 0), 5), juce::dontSendNotification);
+    fall.setValue (get (std::max (sel, 0), 6), juce::dontSendNotification);
+    const bool hasG = v && kf::fxextra::eqHasGain (type), hasH = v && kf::fxextra::eqHasHarmonics (type), comb = v && kf::fxextra::eqIsComb (type);
+    for (auto* s : { &freq, &gain, &q, &harm, &fall }) { s->setEnabled (v); s->updateText(); }
+    for (auto* b : { &typeBtn, &onBtn, &delBtn }) b->setEnabled (v);
+    gain.setAlpha (hasG ? 1.0f : 0.35f);
+    harm.setAlpha (hasH ? 1.0f : 0.35f); fall.setAlpha (hasH ? 1.0f : 0.35f); hsetBtn.setAlpha (hasH ? 1.0f : 0.35f);
+    hsetBtn.setEnabled (hasH); harm.setEnabled (hasH); fall.setEnabled (hasH);
+    q.setAlpha (comb ? 0.35f : 1.0f);
+    addBtn.setEnabled (firstFree() >= 0);
+    repaint();
+}
+
 void EqPanel::resized()
 {
     auto b = getLocalBounds();
-    auto ctl = b.removeFromBottom (68);
-    b.removeFromBottom (6);
+    auto band = b.removeFromBottom (30);
+    b.removeFromBottom (4);
+    chipRow = b.removeFromBottom (24);
+    b.removeFromBottom (4);
     graph = b;
-    auto r1 = ctl.removeFromTop (26);
-    const int tw = std::min (92, r1.getWidth() / 6 - 4);
-    for (int i = 0; i < 6; ++i) { typeBtn[i].setBounds (r1.removeFromLeft (tw)); r1.removeFromLeft (4); }
-    r1.removeFromLeft (10);
-    for (int i = 0; i < 5; ++i) { slopeBtn[i].setBounds (r1.removeFromLeft (46)); r1.removeFromLeft (3); }
-    ctl.removeFromTop (8);
-    const int w = ctl.getWidth() / 3;
-    auto place = [&] (juce::Label& l, juce::Slider& s)
-    {
-        auto cell = ctl.removeFromLeft (w).reduced (4, 0);
-        l.setBounds (cell.removeFromLeft (36));
-        s.setBounds (cell);
-    };
-    place (fl, freq); place (gl, gain); place (ql, q);
+    int x = band.getX();
+    auto take = [&] (juce::Component& comp, int w) { comp.setBounds (x, band.getY(), w, band.getHeight()); x += w + 5; };
+    const int unit = std::max (60, (band.getWidth() - 5 * 9 - 120 - 60 - 60 - 36) / 5);
+    take (typeBtn, 120); take (freq, unit + 10); take (gain, unit); take (q, unit - 20); take (harm, unit + 18); take (fall, unit + 4);
+    take (hsetBtn, 50); take (onBtn, 36); take (delBtn, 60);
+    presetBtn.setBounds (chipRow.getRight() - 80, chipRow.getY(), 80, chipRow.getHeight());
+    addBtn.setBounds (presetBtn.getX() - 6 - 74, chipRow.getY(), 74, chipRow.getHeight());
 }
 
 void EqPanel::paint (juce::Graphics& g)
 {
-    if (! c.slot()) return;
+    const auto* x = c.slot();
+    if (! x) return;
     paintBack (g, graph);
     g.saveState();
     g.reduceClipRegion (graph);
     paintFreqGrid (g, graph);
-    for (float db : { -12.0f, -6.0f, 0.0f, 6.0f, 12.0f })
+    for (double db : { -18.0, -12.0, -6.0, 0.0, 6.0, 12.0, 18.0 })
     {
-        g.setColour (juce::Colours::white.withAlpha (db == 0.0f ? 0.18f : 0.06f));
+        g.setColour (juce::Colours::white.withAlpha (db == 0.0 ? 0.2f : 0.06f));
         g.drawHorizontalLine ((int) yOf (db), (float) graph.getX(), (float) graph.getRight());
+        g.setColour (theme::dim);
+        g.setFont (theme::mono (9.0f, false));
+        if (db != 0.0) g.drawText (juce::String ((int) db), graph.getX() + 3, (int) yOf (db) - 11, 24, 10, juce::Justification::left);
     }
     paintSpectrum (g, spec, graph, theme::dim, 0.25f);
 
-    juce::Path curvePath;
-    for (size_t i = 0; i < curve.size(); ++i)
+    auto curvePath = [&] (const std::vector<float>& cv)
     {
-        const float x = (float) graph.getX() + (float) graph.getWidth() * (float) i / (float) (curve.size() - 1);
-        const float y = yOf (juce::jlimit (-24.0f, 24.0f, curve[i]));
-        if (i == 0) curvePath.startNewSubPath (x, y); else curvePath.lineTo (x, y);
+        juce::Path p;
+        for (size_t i = 0; i < cv.size(); ++i)
+        {
+            const float px = (float) graph.getX() + 2.0f + (float) (graph.getWidth() - 4) * (float) i / (float) (cv.size() - 1);
+            if (i == 0) p.startNewSubPath (px, yOf (cv[i])); else p.lineTo (px, yOf (cv[i]));
+        }
+        return p;
+    };
+    if (! bandCurve.empty() && sel >= 0)
+    {
+        auto bp = curvePath (bandCurve);
+        juce::Path fill (bp);
+        fill.lineTo ((float) graph.getRight(), yOf (0.0));
+        fill.lineTo ((float) graph.getX(), yOf (0.0));
+        fill.closeSubPath();
+        const auto col = eqTypeColour ((int) std::lround (get (sel, 1)));
+        g.setColour (col.withAlpha (0.14f));
+        g.fillPath (fill);
+        g.setColour (col.withAlpha (0.7f));
+        g.strokePath (bp, juce::PathStrokeType (1.2f));
+        // markers where the harmonics of the band sit
+        const int type = (int) std::lround (get (sel, 1));
+        const int nh = (int) std::lround (get (sel, 5)), hset = (int) std::lround (get (sel, 7));
+        if (kf::fxextra::eqHasHarmonics (type) && nh > 0)
+        {
+            const auto sc = kf::fxextra::eqScale (*x);
+            g.setColour (col.withAlpha (0.5f));
+            for (int h = 1; h <= nh; ++h)
+            {
+                const int k = hset == 1 ? 2 * h + 1 : (hset == 2 ? 2 * h : h + 1);
+                const double hf = get (sel, 2) * sc.shift * k;
+                if (hf < 20000.0) g.drawVerticalLine ((int) xOf (hf), (float) graph.getY(), (float) graph.getBottom());
+            }
+        }
     }
-    juce::Path fill (curvePath);
-    fill.lineTo ((float) graph.getRight(), yOf (0.0f));
-    fill.lineTo ((float) graph.getX(), yOf (0.0f));
+    auto total = curvePath (curve);
+    juce::Path fill (total);
+    fill.lineTo ((float) graph.getRight(), yOf (0.0));
+    fill.lineTo ((float) graph.getX(), yOf (0.0));
     fill.closeSubPath();
-    g.setColour (theme::red.withAlpha (0.18f));
+    g.setColour (theme::red.withAlpha (0.14f));
     g.fillPath (fill);
     g.setColour (theme::red);
-    g.strokePath (curvePath, juce::PathStrokeType (1.8f));
+    g.strokePath (total, juce::PathStrokeType (1.8f));
 
     for (int b = 0; b < kf::fxextra::kEqBands; ++b)
     {
-        if (! on (b)) continue;
-        const int type = (int) std::lround (get (b, 1));
-        const float gy = (type == kf::fxextra::EqBell || type == kf::fxextra::EqLowShelf || type == kf::fxextra::EqHighShelf) ? get (b, 3) : 0.0f;
-        const float px = xOf (get (b, 2)), py = yOf (gy), rad = b == sel ? 9.0f : 7.0f;
-        g.setColour (b == sel ? theme::red : theme::deepRed);
-        g.fillEllipse (px - rad, py - rad, rad * 2.0f, rad * 2.0f);
-        g.setColour (juce::Colours::white.withAlpha (b == sel ? 0.95f : 0.5f));
-        g.drawEllipse (px - rad, py - rad, rad * 2.0f, rad * 2.0f, 1.2f);
+        if (! used (b)) continue;
+        const auto n = nodeOf (b);
+        const float rad = b == sel ? 9.0f : (b == hot ? 8.0f : 7.0f);
+        const auto col = eqTypeColour ((int) std::lround (get (b, 1)));
+        const float a = on (b) ? 1.0f : 0.35f;
+        g.setColour (col.darker (0.5f).withAlpha (a));
+        g.fillEllipse (n.x - rad, n.y - rad, rad * 2.0f, rad * 2.0f);
+        g.setColour ((b == sel ? juce::Colours::white : col).withAlpha (a));
+        g.drawEllipse (n.x - rad, n.y - rad, rad * 2.0f, rad * 2.0f, b == sel ? 1.8f : 1.2f);
         g.setFont (theme::mono (10.0f, true));
-        g.drawText (juce::String (b + 1), (int) (px - rad), (int) (py - rad), (int) (rad * 2.0f), (int) (rad * 2.0f), juce::Justification::centred);
+        g.drawText (juce::String (b + 1), (int) (n.x - rad), (int) (n.y - rad), (int) (rad * 2.0f), (int) (rad * 2.0f), juce::Justification::centred);
     }
     g.restoreState();
+
+    // band chips
+    int slot = 0;
+    for (int b = 0; b < kf::fxextra::kEqBands; ++b)
+    {
+        if (! used (b)) continue;
+        const auto r = chipRect (slot++).toFloat();
+        g.setColour (b == sel ? theme::red.withAlpha (0.55f) : juce::Colours::black.withAlpha (0.45f));
+        g.fillRoundedRectangle (r, 3.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.18f));
+        g.drawRoundedRectangle (r, 3.0f, 1.0f);
+        g.setColour (eqTypeColour ((int) std::lround (get (b, 1))).withAlpha (on (b) ? 1.0f : 0.3f));
+        g.fillRect (r.getX() + 3, r.getBottom() - 4, r.getWidth() - 6, 2.0f);
+        g.setColour (juce::Colours::white.withAlpha (on (b) ? 0.9f : 0.4f));
+        g.setFont (theme::mono (10.0f, true));
+        g.drawText (juce::String (b + 1), r.toNearestInt(), juce::Justification::centred);
+    }
+    if (slot == 0)
+    {
+        g.setColour (theme::dim);
+        g.setFont (theme::mono (10.0f, false));
+        g.drawText ("No bands: double-click the curve, use + BAND or load a preset.", chipRow.withTrimmedRight (170), juce::Justification::centredLeft);
+    }
     g.setColour (theme::dim);
     g.setFont (theme::mono (10.0f, false));
-    g.drawText ("click = new band   drag = move   wheel = Q   double click = remove", graph.reduced (6, 4).removeFromTop (12), juce::Justification::topRight);
+    g.drawText ("drag = move   wheel = Q   double click = new band   right click = menu", graph.reduced (6, 4).removeFromTop (12), juce::Justification::topRight);
+}
+
+void EqPanel::typeMenu()
+{
+    if (sel < 0) return;
+    juce::PopupMenu m;
+    for (int t = 0; t < kf::fxextra::kEqTypes; ++t) m.addItem (t + 1, kf::fxextra::eqTypeName (t), true, (int) std::lround (get (sel, 1)) == t);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&typeBtn), [this] (int r)
+    {
+        if (r <= 0 || sel < 0) return;
+        c.checkpoint();
+        setBand (sel, 1, (float) (r - 1), false);
+        if (kf::fxextra::eqIsComb (r - 1) && get (sel, 3) == 0.0f) setBand (sel, 3, 6.0f, false);
+        refresh();
+    });
+}
+
+void EqPanel::addMenu()
+{
+    juce::PopupMenu m;
+    for (int t = 0; t < kf::fxextra::kEqTypes; ++t) m.addItem (t + 1, juce::String ("Add ") + kf::fxextra::eqTypeName (t));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addBtn), [this] (int r) { if (r > 0) addBand (r - 1, 1000.0, 0.0); });
+}
+
+void EqPanel::presetMenu()
+{
+    juce::PopupMenu m;
+    for (int i = 0; i < kf::fxextra::kEqPresets; ++i) { m.addItem (i + 1, kf::fxextra::eqPresetName (i)); if (i == 0) m.addSeparator(); }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetBtn), [this] (int r)
+    {
+        if (r <= 0) return;
+        c.checkpoint();
+        std::vector<float> d;
+        kf::fxextra::eqPreset (r - 1, d);
+        c.edit ([d] (kf::FxSlot& x) { x.data = d; }, false);
+        sel = 0;
+        refresh();
+    });
+}
+
+void EqPanel::bandMenu (int b)
+{
+    juce::PopupMenu m;
+    m.addItem (1, on (b) ? "Switch off" : "Switch on");
+    m.addItem (2, "Duplicate", firstFree() >= 0);
+    m.addItem (3, "Delete");
+    m.showMenuAsync ({}, [this, b] (int r)
+    {
+        if (r == 1) { c.checkpoint(); setBand (b, 0, on (b) ? -1.0f : 1.0f, false); }
+        else if (r == 2)
+        {
+            const int n = firstFree();
+            if (n < 0) return;
+            c.checkpoint();
+            std::array<float, 8> v {};
+            for (int k = 0; k < 8; ++k) v[(size_t) k] = get (b, k);
+            c.edit ([n, v] (kf::FxSlot& x) { kf::fxextra::eqSetBand (x.data, n, (int) v[1], v[2], v[3], v[4], (int) v[5], v[6], (int) v[7]); }, false);
+            sel = n;
+        }
+        else if (r == 3) { c.checkpoint(); setBand (b, 0, 0.0f, false); }
+        refresh();
+    });
+}
+
+void EqPanel::mouseMove (const juce::MouseEvent& e)
+{
+    const int h = hit (e.position);
+    if (h != hot) { hot = h; repaint(); }
 }
 
 void EqPanel::mouseDown (const juce::MouseEvent& e)
 {
-    if (! graph.contains (e.getPosition())) return;
-    c.checkpoint();
-    const int h = hit (e.getPosition());
-    if (h >= 0) { sel = h; drag = h; refresh(); return; }
-    for (int b = 0; b < kf::fxextra::kEqBands; ++b)
+    const int chip = chipAt (e.getPosition());
+    if (chip >= 0)
     {
-        if (on (b)) continue;
-        const float hz = hzOf ((float) e.x), db = dbOf ((float) e.y);
-        c.edit ([b, hz, db] (kf::FxSlot& x)
-        {
-            const size_t need = (size_t) kf::fxextra::kEqBands * kf::fxextra::kEqStride;
-            if (x.data.size() < need) x.data.resize (need, 0.0f);
-            float* d = &x.data[(size_t) (b * kf::fxextra::kEqStride)];
-            d[0] = 1; d[1] = (float) kf::fxextra::EqBell; d[2] = hz; d[3] = db; d[4] = 1.0f; d[5] = 0;
-        }, false);
-        sel = b; drag = b;
+        sel = chip;
+        if (e.mods.isPopupMenu()) bandMenu (chip);
         refresh();
         return;
+    }
+    if (! graph.contains (e.getPosition())) return;
+    const int h = hit (e.position);
+    if (h >= 0)
+    {
+        sel = h;
+        if (e.mods.isPopupMenu()) { bandMenu (h); return; }
+        c.checkpoint();
+        drag = h;
+        refresh();
     }
 }
 
 void EqPanel::mouseDrag (const juce::MouseEvent& e)
 {
     if (drag < 0) return;
+    const auto sc = kf::fxextra::eqScale (*c.slot());
     const int type = (int) std::lround (get (drag, 1));
-    setBand (drag, 2, juce::jlimit (kMinHz, kMaxHz, hzOf ((float) e.x)), false);
-    if (type == kf::fxextra::EqBell || type == kf::fxextra::EqLowShelf || type == kf::fxextra::EqHighShelf)
-        setBand (drag, 3, dbOf ((float) e.y), false);
+    setBand (drag, 2, (float) juce::jlimit (20.0, 20000.0, hzOf ((float) e.x) / sc.shift), false);
+    if (kf::fxextra::eqHasGain (type) && sc.gain > 0.05)
+        setBand (drag, 3, (float) juce::jlimit (-24.0, 24.0, dbOf ((float) e.y) / sc.gain), false);
     refresh();
 }
 
 void EqPanel::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    const int h = hit (e.getPosition());
-    if (h < 0) return;
-    setBand (h, 0, 0.0f, true);
-    drag = -1;
-    refresh();
+    if (! graph.contains (e.getPosition()) || hit (e.position) >= 0) return;
+    const auto sc = kf::fxextra::eqScale (*c.slot());
+    addBand (kf::fxextra::EqBell, hzOf ((float) e.x) / sc.shift, sc.gain > 0.05 ? dbOf ((float) e.y) / sc.gain : 0.0);
 }
 
 void EqPanel::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const int h = hit (e.getPosition());
+    const int h = hit (e.position);
     const int b = h >= 0 ? h : sel;
-    if (! on (b)) return;
+    if (b < 0 || ! used (b)) return;
     sel = b;
-    setBand (b, 4, juce::jlimit (0.2f, 12.0f, get (b, 4) * std::exp (w.deltaY * 0.8f)), false);
+    setBand (b, 4, juce::jlimit (0.1f, 30.0f, get (b, 4) * std::exp (w.deltaY * 0.8f)), false);
     refresh();
 }
 

@@ -109,7 +109,9 @@ const XType kX[kCount] =
       { { "AMOUNT", 'p', 0, 0, "", 0.5f }, { "TILT", 'l', -100, 100, "%", 0.5f }, { "SHIFT", 'l', -12, 12, "st", 0.5f },
         { "LO CUT", 'p', 0, 0, "", 0.0f }, { "HI CUT", 'p', 0, 0, "", 0.0f }, { "FLOOR", 'p', 0, 0, "", 0.0f } },
       5, { "Shape", "Freeze", "Gate", "Robot", "Whisper" }, 1.0f },
-    { "Equalizer", "Filter / EQ", 0, {}, 0, {}, 1.0f },
+    { "Equalizer", "Filter / EQ", 4,
+      { { "OUT", 'd', -18, 18, "dB", 0.5f }, { "GAIN", 'f', 2, 0, "", 0.5f }, { "FREQ", 'l', -1, 1, "oct", 0.5f }, { "Q", 'm', 0.25f, 4, "", 0.5f }, {}, {} },
+      0, {}, 1.0f },
     { "Filters", "Filter / EQ", 6,
       { { "CUTOFF", 'h', 20, 20000, "", 0.55f }, { "RESO", 'p', 0, 0, "", 0.3f }, { "DRIVE", 'p', 0, 0, "", 0.2f },
         { "SWEEP", 'l', -4, 4, "oct", 0.5f }, { "SWEEP TIME", 'm', 5, 500, "", 0.4f }, { "SLOPE", 'p', 0, 0, "", 0.34f } },
@@ -1242,47 +1244,173 @@ Sec makeSec (int kind, double sr, double f, double gainDb, double q)
     return s;
 }
 
-// the sections of one equalizer band (cuts can be 6, 12, 18 or 24 dB per octave)
-void bandSections (const float* b, double sr, std::vector<Sec>& out)
-{
-    const int type = (int) std::lround (b[1]);
-    const double f = b[2], g = b[3], q = b[4];
-    const int slope = (int) std::lround (b[5]);               // 0 auto (12), 1 = 6, 2 = 12, 3 = 18, 4 = 24 dB
-    const int poles = slope <= 0 ? 2 : (slope == 1 ? 1 : (slope == 2 ? 2 : (slope == 3 ? 3 : 4)));
-    switch (type)
-    {
-        case EqLowShelf:  out.push_back (makeSec (kLowShelf, sr, f, g, q)); break;
-        case EqHighShelf: out.push_back (makeSec (kHighShelf, sr, f, g, q)); break;
-        case EqNotch:     out.push_back (makeSec (kNotch, sr, f, 0.0, q)); break;
-        case EqLowCut: case EqHighCut:
-        {
-            const bool hp = type == EqLowCut;
-            const int k2 = hp ? kHighPass : kLowPass, k1 = hp ? kHighPass1 : kLowPass1;
-            if (poles == 1) out.push_back (makeSec (k1, sr, f, 0.0, 1.0));
-            else if (poles == 2) out.push_back (makeSec (k2, sr, f, 0.0, q));
-            else if (poles == 3) { out.push_back (makeSec (k1, sr, f, 0.0, 1.0)); out.push_back (makeSec (k2, sr, f, 0.0, 1.0)); }
-            else { out.push_back (makeSec (k2, sr, f, 0.0, 0.5412)); out.push_back (makeSec (k2, sr, f, 0.0, 1.3066 * q / 0.7071)); }
-            break;
-        }
-        default: out.push_back (makeSec (kPeak, sr, f, g, q)); break;
-    }
-}
+// ---- Equalizer: the band model, sections and combs
+struct EqBandV { bool on = false; int type = 0; double hz = 1000.0, db = 0.0, q = 1.0, fall = 0.5; int harm = 0, hset = 0; };
+struct ESec { int kind; double f, g, q; };   // 0 peak, 1 low shelf, 2 high shelf, 3 high pass, 4 low pass, 5 band pass, 6 notch, 7 all-pass, 8 / 9 low / high pass 6 dB, 10 / 11 low / high shelf 6 dB
 
-std::vector<float> eqData (const std::vector<float>& d)
+// the sections of the old two-band-per-type layout were replaced; data of the first version has 8 bands of 6 values
+std::vector<float> eqNewLayout (const std::vector<float>& d)
 {
+    const size_t need = (size_t) kEqBands * kEqStride;
+    if (d.size() == 48)    // first version: on, type (0 bell, 1 low shelf, 2 high shelf, 3 low cut, 4 high cut, 5 notch), freq, gain, q, slope (0 auto, 1 = 6, 2 = 12, 3 = 18, 4 = 24 dB)
+    {
+        std::vector<float> v (need, 0.0f);
+        for (int b = 0; b < 24; ++b) { v[(size_t) (b * kEqStride + 2)] = 1000.0f; v[(size_t) (b * kEqStride + 4)] = 1.0f; v[(size_t) (b * kEqStride + 6)] = 0.5f; }
+        for (int b = 0; b < 8; ++b)
+        {
+            const float* o = &d[(size_t) (b * 6)];
+            const int ty = (int) std::lround (o[1]), sl = (int) std::lround (o[5]);
+            int nt = EqBell;
+            if (ty == 1) nt = EqLowShelf; else if (ty == 2) nt = EqHighShelf; else if (ty == 5) nt = EqNotch;
+            else if (ty == 3) nt = sl == 1 ? EqLowCut6 : (sl >= 3 ? EqLowCut24 : EqLowCut12);
+            else if (ty == 4) nt = sl == 1 ? EqHighCut6 : (sl >= 3 ? EqHighCut24 : EqHighCut12);
+            float* n = &v[(size_t) (b * kEqStride)];
+            n[0] = o[0]; n[1] = (float) nt; n[2] = o[2]; n[3] = o[3]; n[4] = o[4];
+        }
+        return v;
+    }
     std::vector<float> v = d;
-    v.resize ((size_t) kEqBands * kEqStride, 0.0f);
+    v.resize (need, 0.0f);
     return v;
 }
 
-void fxEqualizer (const FxSlot& s, const Param&, std::vector<float>& b, double sr)
+std::vector<EqBandV> eqBandsOf (const std::vector<float>& data)
 {
-    const auto d = eqData (s.data);
+    const auto d = eqNewLayout (data);
+    std::vector<EqBandV> out;
+    for (int b = 0; b < kEqBands; ++b)
+    {
+        const float* o = &d[(size_t) (b * kEqStride)];
+        EqBandV x;
+        x.on = o[0] > 0.5f;
+        x.type = std::min (std::max ((int) std::lround (o[1]), 0), kEqTypes - 1);
+        x.hz = clampf (o[2], 20.0f, 20000.0f); x.db = clampf (o[3], -24.0f, 24.0f); x.q = clampf (o[4], 0.1f, 30.0f);
+        x.harm = std::min (std::max ((int) std::lround (o[5]), 0), 16); x.fall = clampf (o[6], 0.0f, 1.0f); x.hset = std::min (std::max ((int) std::lround (o[7]), 0), 2);
+        out.push_back (x);
+    }
+    return out;
+}
+
+std::vector<ESec> eqSections (const EqBandV& b, const EqScale& sc, double sr)
+{
+    std::vector<ESec> s;
+    const double f = std::min (std::max (b.hz * sc.shift, 10.0), sr * 0.45), g = std::min (std::max (b.db * sc.gain, -36.0), 36.0), q = std::min (std::max (b.q * sc.q, 0.05), 40.0);
+    const double qq = q * 1.4142;
+    switch (b.type)
+    {
+        case 0: s.push_back ({ 0, f, g, q }); break;
+        case 1: s.push_back ({ 1, f, g, q }); break;
+        case 2: s.push_back ({ 2, f, g, q }); break;
+        case 3: s.push_back ({ 3, f, 0, q }); break;
+        case 4: s.push_back ({ 3, f, 0, qq * 0.5412 }); s.push_back ({ 3, f, 0, qq * 1.3066 }); break;
+        case 5: s.push_back ({ 4, f, 0, q }); break;
+        case 6: s.push_back ({ 4, f, 0, qq * 0.5412 }); s.push_back ({ 4, f, 0, qq * 1.3066 }); break;
+        case 7: s.push_back ({ 5, f, g, q }); break;
+        case 8: s.push_back ({ 6, f, 0, q }); break;
+        case 9: s.push_back ({ 1, f, -g * 0.5, 0.5 }); s.push_back ({ 2, f, g * 0.5, 0.5 }); break;
+        case 10: s.push_back ({ 7, f, 0, q }); break;
+        case 13: for (double k : { 0.5098, 0.6013, 0.9, 2.5629 }) s.push_back ({ 3, f, 0, qq * k }); break;
+        case 14: for (double k : { 0.5098, 0.6013, 0.9, 2.5629 }) s.push_back ({ 4, f, 0, qq * k }); break;
+        case 15: s.push_back ({ 9, f, 0, q }); break;
+        case 16: s.push_back ({ 8, f, 0, q }); break;
+        case 17: s.push_back ({ 10, f, g, q }); break;
+        case 18: s.push_back ({ 11, f, g, q }); break;
+        case 19: s.push_back ({ 1, f, g * 0.5, q }); s.push_back ({ 1, f, g * 0.5, q }); break;
+        case 20: s.push_back ({ 2, f, g * 0.5, q }); s.push_back ({ 2, f, g * 0.5, q }); break;
+        case 21: s.push_back ({ 6, f, 0, q }); s.push_back ({ 6, f, 0, q }); break;
+        case 22: s.push_back ({ 5, f, g * 0.5, q }); s.push_back ({ 5, f, g * 0.5, q }); break;
+        case 23: { const double r = std::min (std::max (std::pow (2.0, 0.5 / q), 1.01), 8.0); s.push_back ({ 3, std::max (10.0, f / r), 0, 0.7071 }); s.push_back ({ 4, std::min (sr * 0.45, f * r), 0, 0.7071 }); break; }
+        case 24: { double hg = g; for (double k : { 1.0, 2.5, 3.6 }) { if (f * k <= sr * 0.45) s.push_back ({ 0, f * k, hg, q }); hg *= 0.8; } break; }
+        default: break;     // the combs have no sections
+    }
+    if (eqHasHarmonics (b.type) && b.harm > 0)
+    {
+        const double fall = 0.4 + 0.6 * b.fall;
+        double hg = g;
+        for (int h = 1; h <= b.harm; ++h)
+        {
+            int k = h + 1;
+            if (b.hset == 1) k = 2 * h + 1;
+            if (b.hset == 2) k = 2 * h;
+            hg *= fall;
+            const double hf = f * k;
+            if (hf > sr * 0.45) break;
+            s.push_back (b.type == 8 ? ESec { 6, hf, 0, q } : ESec { b.type == 7 ? 5 : 0, hf, hg, q });
+        }
+    }
+    return s;
+}
+
+Sec eqMakeSec (const ESec& e, double sr)
+{
+    Sec o;
+    const double w0 = 2.0 * kPi * e.f / sr, cw = std::cos (w0), sw = std::sin (w0), al = sw / (2.0 * e.q), A = std::pow (10.0, e.g / 40.0);
+    double b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+    switch (e.kind)
+    {
+        case 0: b0 = 1 + al * A; b1 = -2 * cw; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * cw; a2 = 1 - al / A; break;
+        case 1: { const double t = 2 * std::sqrt (A) * al; b0 = A * ((A + 1) - (A - 1) * cw + t); b1 = 2 * A * ((A - 1) - (A + 1) * cw); b2 = A * ((A + 1) - (A - 1) * cw - t);
+                  a0 = (A + 1) + (A - 1) * cw + t; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - t; break; }
+        case 2: { const double t = 2 * std::sqrt (A) * al; b0 = A * ((A + 1) + (A - 1) * cw + t); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - t);
+                  a0 = (A + 1) - (A - 1) * cw + t; a1 = 2 * ((A - 1) - (A + 1) * cw); a2 = (A + 1) - (A - 1) * cw - t; break; }
+        case 3: b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = b0; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; break;
+        case 4: b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = b0; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; break;
+        case 5: { const double gl = std::pow (10.0, e.g / 20.0); b0 = al * gl; b2 = -al * gl; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; break; }
+        case 6: b0 = 1; b1 = -2 * cw; b2 = 1; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; break;
+        case 8: case 9: case 10: case 11:
+        {
+            const double K = std::tan (w0 * 0.5), V = std::pow (10.0, e.g / 20.0);
+            a0 = 1 + K; a1 = K - 1;
+            if (e.kind == 8) { b0 = K; b1 = K; } else if (e.kind == 9) { b0 = 1; b1 = -1; }
+            else if (e.kind == 10) { b0 = 1 + V * K; b1 = V * K - 1; } else { b0 = V + K; b1 = K - V; }
+            break;
+        }
+        default: b0 = 1 - al; b1 = -2 * cw; b2 = 1 + al; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; break;
+    }
+    o.b0 = b0 / a0; o.b1 = b1 / a0; o.b2 = b2 / a0; o.a1 = a1 / a0; o.a2 = a2 / a0;
+    return o;
+}
+
+struct CombV { double gain, delay; bool feedback; };
+CombV eqComb (const EqBandV& b, const EqScale& sc, double sr)
+{
+    const double g = std::min (std::max (b.db * sc.gain, -36.0), 36.0), amt = 1.0 - std::pow (10.0, -std::fabs (g) / 20.0);
+    const double f = std::min (std::max (b.hz * sc.shift, 10.0), sr * 0.45);
+    return { (g < 0.0 ? -amt : amt) * (b.type == EqCombFb ? 0.97 : 1.0), std::min (std::max (sr / f, 2.0), 4000.0), b.type == EqCombFb };
+}
+
+void fxEqualizer (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    EqScale sc = eqScale (s);
+    (void) P;
+    const auto bands = eqBandsOf (s.data);
     std::vector<Sec> secs;
-    for (int i = 0; i < kEqBands; ++i)
-        if (d[(size_t) (i * kEqStride)] > 0.5f) bandSections (&d[(size_t) (i * kEqStride)], sr, secs);
-    if (secs.empty()) return;
-    for (auto& v : b) { float y = v; for (auto& sc : secs) y = sc.process (y); v = y; }
+    std::vector<CombV> combs;
+    for (auto& x : bands)
+    {
+        if (! x.on) continue;
+        if (eqIsComb (x.type)) { combs.push_back (eqComb (x, sc, sr)); continue; }
+        for (auto& e : eqSections (x, sc, sr)) secs.push_back (eqMakeSec (e, sr));
+    }
+    if (! secs.empty()) for (auto& v : b) { float y = v; for (auto& c : secs) y = c.process (y); v = y; }
+    for (auto& c : combs)
+    {
+        std::vector<float> line (4096, 0.0f);
+        int w = 0;
+        for (auto& v : b)
+        {
+            const double rp = (double) w - c.delay;
+            const double rp0 = std::floor (rp), fr = rp - rp0;
+            const int i0 = ((int) rp0 % 4096 + 4096) % 4096, i1 = (i0 + 1) % 4096;
+            const float d = (float) (line[(size_t) i0] * (1.0 - fr) + line[(size_t) i1] * fr);
+            const float y = v + (float) c.gain * d;
+            line[(size_t) w] = c.feedback ? y : v;
+            w = (w + 1) % 4096;
+            v = y;
+        }
+    }
+    const float og = (float) sc.out;
+    if (og != 1.0f) for (auto& v : b) v *= og;
 }
 
 // ---- filters
@@ -1511,32 +1639,113 @@ void fxMultiband (const FxSlot& s, const Param& P, std::vector<float>& b, double
 } // namespace
 
 // ---- helpers for the pages (graphs)
-float eqResponseDb (const std::vector<float>& data, float hz, double sr)
+const char* eqTypeName (int t)
 {
-    const auto d = eqData (data);
-    const double w = 2.0 * kPi * std::min ((double) hz, sr * 0.49) / sr;
-    double m = 1.0;
-    std::vector<Sec> secs;
-    for (int i = 0; i < kEqBands; ++i)
-        if (d[(size_t) (i * kEqStride)] > 0.5f) bandSections (&d[(size_t) (i * kEqStride)], sr, secs);
-    for (auto& sc : secs) m *= sc.mag (w);
-    return (float) (20.0 * std::log10 (std::max (m, 1e-6)));
+    static const char* const n[kEqTypes] = { "Bell", "Low Shelf", "High Shelf", "Low Cut 12", "Low Cut 24", "High Cut 12", "High Cut 24", "Band Pass", "Notch", "Tilt", "All-Pass",
+        "Comb (feed-forward)", "Comb (feedback)", "Low Cut 48", "High Cut 48", "Low Cut 6", "High Cut 6", "Low Shelf 6", "High Shelf 6", "Low Shelf 24", "High Shelf 24",
+        "Notch 24", "Band Pass 24", "Band Pass Flat", "Formant" };
+    return n[t < 0 ? 0 : (t >= kEqTypes ? kEqTypes - 1 : t)];
+}
+bool eqHasGain (int t) { return t == 0 || t == 1 || t == 2 || t == 7 || t == 9 || t == 11 || t == 12 || t == 17 || t == 18 || t == 19 || t == 20 || t == 22 || t == 24; }
+bool eqHasHarmonics (int t) { return t == 0 || t == 7 || t == 8; }
+bool eqIsComb (int t) { return t == EqCombFf || t == EqCombFb; }
+
+EqScale eqScale (const FxSlot& s)
+{
+    const auto& x = kX[(int) FxType::Equalizer - kFirst];
+    EqScale c;
+    c.out = std::pow (10.0, (double) val (x.p[0], s.p[0]) / 20.0);
+    c.gain = val (x.p[1], s.p[1]);
+    c.shift = std::pow (2.0, (double) val (x.p[2], s.p[2]));
+    c.q = val (x.p[3], s.p[3]);
+    return c;
 }
 
-std::vector<float> eqResponseCurve (const std::vector<float>& data, int points, double sr)
+void eqSetBand (std::vector<float>& d, int band, int type, float hz, float db, float q, int harm, float fall, int hset)
 {
-    const auto d = eqData (data);
-    std::vector<Sec> secs;
-    for (int i = 0; i < kEqBands; ++i)
-        if (d[(size_t) (i * kEqStride)] > 0.5f) bandSections (&d[(size_t) (i * kEqStride)], sr, secs);
+    if ((int) d.size() < kEqBands * kEqStride) d.resize ((size_t) kEqBands * kEqStride, 0.0f);
+    if (band < 0 || band >= kEqBands) return;
+    float* o = &d[(size_t) (band * kEqStride)];
+    o[0] = 1.0f; o[1] = (float) type; o[2] = hz; o[3] = db; o[4] = q; o[5] = (float) harm; o[6] = fall; o[7] = (float) hset;
+}
+
+void eqUpgrade (FxSlot& s)
+{
+    if (s.type != FxType::Equalizer || s.data.size() != 48) return;
+    s.data = eqNewLayout (s.data);
+    for (int i = 0; i < 4; ++i) s.p[(size_t) i] = 0.5f;
+}
+
+const char* eqPresetName (int i)
+{
+    static const char* const n[kEqPresets] = { "Clear all bands", "Kick punch", "Sub clean-up", "Box cut", "Smile curve", "Telephone", "Warm harmonic bass", "Comb flange", "Tilt darker" };
+    return n[i < 0 ? 0 : (i >= kEqPresets ? kEqPresets - 1 : i)];
+}
+
+void eqPreset (int i, std::vector<float>& d)
+{
+    d.assign ((size_t) kEqBands * kEqStride, 0.0f);
+    for (int b = 0; b < kEqBands; ++b) { d[(size_t) (b * kEqStride + 2)] = 1000.0f; d[(size_t) (b * kEqStride + 4)] = 1.0f; d[(size_t) (b * kEqStride + 6)] = 0.5f; }
+    switch (i)
+    {
+        case 1: eqSetBand (d, 0, EqLowCut12, 28.0f, 0.0f, 0.707f); eqSetBand (d, 1, EqBell, 58.0f, 4.0f, 1.2f); eqSetBand (d, 2, EqBell, 330.0f, -3.0f, 1.0f); eqSetBand (d, 3, EqBell, 3500.0f, 3.0f, 0.9f); break;
+        case 2: eqSetBand (d, 0, EqLowCut24, 24.0f, 0.0f, 0.707f); eqSetBand (d, 1, EqBell, 150.0f, -2.0f, 1.5f); break;
+        case 3: eqSetBand (d, 0, EqBell, 380.0f, -5.0f, 1.8f); eqSetBand (d, 1, EqNotch, 900.0f, 0.0f, 4.0f); break;
+        case 4: eqSetBand (d, 0, EqLowShelf, 120.0f, 5.0f, 0.7f); eqSetBand (d, 1, EqBell, 900.0f, -3.0f, 0.8f); eqSetBand (d, 2, EqHighShelf, 7500.0f, 5.0f, 0.7f); break;
+        case 5: eqSetBand (d, 0, EqLowCut24, 450.0f, 0.0f, 0.9f); eqSetBand (d, 1, EqHighCut24, 3400.0f, 0.0f, 0.7071f); eqSetBand (d, 2, EqBell, 1500.0f, 5.0f, 1.0f); break;
+        case 6: eqSetBand (d, 0, EqBell, 70.0f, 6.0f, 3.0f, 6, 0.75f, 0); eqSetBand (d, 1, EqLowCut12, 30.0f, 0.0f, 0.7071f); break;
+        case 7: eqSetBand (d, 0, EqCombFf, 220.0f, 8.0f, 1.0f); break;
+        case 8: eqSetBand (d, 0, EqTilt, 800.0f, -6.0f, 0.5f); break;
+        default: break;
+    }
+}
+
+float eqResponseDb (const FxSlot& s, float hz, double sr)
+{
+    const EqScale sc = eqScale (s);
+    double db = 0.0;
+    const double w = 2.0 * kPi * std::min ((double) hz, sr * 0.49) / sr;
+    for (auto& x : eqBandsOf (s.data))
+    {
+        if (! x.on) continue;
+        if (eqIsComb (x.type))
+        {
+            const auto c = eqComb (x, sc, sr);
+            const Cx e = std::polar (1.0, -w * c.delay);
+            db += 20.0 * std::log10 (std::max (c.feedback ? 1.0 / std::max (std::abs (1.0 - c.gain * e), 1e-9) : std::abs (1.0 + c.gain * e), 1e-9));
+        }
+        else for (auto& e : eqSections (x, sc, sr)) db += 20.0 * std::log10 (std::max (eqMakeSec (e, sr).mag (w), 1e-9));
+    }
+    return (float) (db + 20.0 * std::log10 (sc.out));
+}
+
+std::vector<float> eqResponseCurve (const FxSlot& s, int points, double sr, int onlyBand)
+{
+    const EqScale sc = eqScale (s);
+    struct Chain { std::vector<Sec> secs; std::vector<CombV> combs; };
+    Chain ch;
+    const auto bands = eqBandsOf (s.data);
+    for (int i = 0; i < (int) bands.size(); ++i)
+    {
+        const auto& x = bands[(size_t) i];
+        if (! x.on || (onlyBand >= 0 && i != onlyBand)) continue;
+        if (eqIsComb (x.type)) { ch.combs.push_back (eqComb (x, sc, sr)); continue; }
+        for (auto& e : eqSections (x, sc, sr)) ch.secs.push_back (eqMakeSec (e, sr));
+    }
     std::vector<float> out ((size_t) std::max (points, 2));
+    const double outDb = onlyBand >= 0 ? 0.0 : 20.0 * std::log10 (sc.out);
     for (size_t i = 0; i < out.size(); ++i)
     {
         const double f = 20.0 * std::pow (1000.0, (double) i / (double) (out.size() - 1));
         const double w = 2.0 * kPi * std::min (f, sr * 0.49) / sr;
-        double m = 1.0;
-        for (auto& sc : secs) m *= sc.mag (w);
-        out[i] = (float) (20.0 * std::log10 (std::max (m, 1e-6)));
+        double db = outDb;
+        for (auto& c : ch.secs) db += 20.0 * std::log10 (std::max (c.mag (w), 1e-9));
+        for (auto& c : ch.combs)
+        {
+            const Cx e = std::polar (1.0, -w * c.delay);
+            db += 20.0 * std::log10 (std::max (c.feedback ? 1.0 / std::max (std::abs (1.0 - c.gain * e), 1e-9) : std::abs (1.0 + c.gain * e), 1e-9));
+        }
+        out[i] = (float) db;
     }
     return out;
 }
@@ -1760,6 +1969,8 @@ std::string paramText (FxType t, int mode, int i, float n)
         static const char* const sl[4] = { "6 dB", "12 dB", "18 dB", "24 dB" };
         return sl[std::lround (clampf (n, 0.0f, 1.0f) * 3.0f)];
     }
+    if (t == FxType::Equalizer && i == 2) return fmt ("%+.2f oct", (double) v);
+    if (t == FxType::Equalizer && i == 3) return fmt ("x%.2f", (double) v);
     if (t == FxType::Unison && i == 0) return fmt ("%.0f", (double) std::lround (v));
     switch (p.kind)
     {
@@ -1794,10 +2005,12 @@ void setDefaults (FxSlot& s)
         case FxType::Equalizer:
         {
             s.data.assign ((size_t) kEqBands * kEqStride, 0.0f);
-            static const float def[4][kEqStride] = { { 1, EqLowShelf, 80, 0, 0.707f, 0 }, { 1, EqBell, 400, 0, 1.0f, 0 },
-                                                      { 1, EqBell, 2500, 0, 1.0f, 0 }, { 1, EqHighShelf, 8000, 0, 0.707f, 0 } };
-            for (int i = 0; i < 4; ++i) for (int k = 0; k < kEqStride; ++k) s.data[(size_t) (i * kEqStride + k)] = def[i][k];
-            for (int i = 4; i < kEqBands; ++i) { s.data[(size_t) (i * kEqStride + 1)] = (float) EqBell; s.data[(size_t) (i * kEqStride + 2)] = 1000.0f; s.data[(size_t) (i * kEqStride + 4)] = 1.0f; }
+            for (int i = 0; i < kEqBands; ++i) eqSetBand (s.data, i, EqBell, 1000.0f, 0.0f, 1.0f);
+            eqSetBand (s.data, 0, EqLowShelf, 80.0f, 0.0f, 0.707f);
+            eqSetBand (s.data, 1, EqBell, 400.0f, 0.0f, 1.0f);
+            eqSetBand (s.data, 2, EqBell, 2500.0f, 0.0f, 1.0f);
+            eqSetBand (s.data, 3, EqHighShelf, 8000.0f, 0.0f, 0.707f);
+            for (int i = 0; i < 4; ++i) s.data[(size_t) (i * kEqStride)] = 1.0f;
             break;
         }
         case FxType::Filters:    s.data = { 0.0f }; break;

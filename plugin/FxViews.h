@@ -22,39 +22,51 @@ struct FxContext
     double sr = 44100.0;
 };
 
-// Equalizer: up to 8 bands as nodes on a frequency response, with the controls of the chosen band below
+// Equalizer: up to 24 bands of 25 types as nodes on the frequency response (with the spectrum behind it), the controls of the chosen
+// band below (type, frequency, gain, Q, harmonics, falloff, odd / even), band chips, presets
 class EqPanel : public juce::Component
 {
 public:
     explicit EqPanel (FxContext&);
-    void refresh();            // cheap: controls and response curve
+    void refresh();            // cheap: controls and response curves
     void signalsChanged();     // the in / out signal changed: recompute the spectrum
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override { drag = -1; }
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { if (hot != -1) { hot = -1; repaint(); } }
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
-    float xOf (float hz) const;
-    float hzOf (float x) const;
-    float yOf (float db) const;
-    float dbOf (float y) const;
-    int hit (juce::Point<int>) const;
+    float xOf (double hz) const;
+    double hzOf (float x) const;
+    float yOf (double db) const;
+    double dbOf (float y) const;
+    juce::Point<float> nodeOf (int b) const;
+    int hit (juce::Point<float>) const;
+    int chipAt (juce::Point<int>) const;
+    juce::Rectangle<int> chipRect (int slot) const;
     void setBand (int b, int k, float v, bool undoable);
     float get (int b, int k) const;
+    bool used (int b) const { return get (b, 0) != 0.0f; }
     bool on (int b) const { return get (b, 0) > 0.5f; }
+    int firstFree() const;
+    void addBand (int type, double hz, double db);
+    void bandMenu (int b);
+    void typeMenu();
+    void presetMenu();
+    void addMenu();
 
     FxContext& c;
-    int sel = 0, drag = -1;
+    int sel = 0, drag = -1, hot = -1;
     bool updating = false;
-    std::vector<float> spec, curve;
-    juce::Rectangle<int> graph;
-    juce::TextButton typeBtn[6], slopeBtn[5];
-    juce::Slider freq, gain, q;
-    juce::Label fl, gl, ql;
+    std::vector<float> spec, curve, bandCurve;
+    juce::Rectangle<int> graph, chipRow;
+    juce::TextButton typeBtn, hsetBtn, onBtn { "ON" }, delBtn { "DELETE" }, addBtn { "+ BAND" }, presetBtn { "PRESETS" };
+    juce::Slider freq, gain, q, harm, fall;
 };
 
 // Multiband: spectrum with two crossovers, three bands with gain / up / down

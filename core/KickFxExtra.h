@@ -11,8 +11,23 @@ constexpr int kFirst = (int) FxType::Delay;                 // first extra type
 constexpr int kCount = (int) FxType::Count - kFirst;
 
 // ---- layout of FxSlot::data of the effects that need more than six knobs
-constexpr int kEqBands = 8, kEqStride = 6;      // Equalizer: per band on, type, freq, gain, q, slope
-enum EqType { EqBell = 0, EqLowShelf, EqHighShelf, EqLowCut, EqHighCut, EqNotch };
+// Equalizer (after a parametric EQ with 24 bands): per band on, type, freq (Hz), gain (dB), q, harmonics, falloff (0..1), harmonic set (0 all, 1 odd, 2 even).
+// Slot parameters: OUT (dB), GAIN scale (0..2), FREQ shift (octaves), Q scale.
+constexpr int kEqBands = 24, kEqStride = 8, kEqTypes = 25;
+enum EqType { EqBell = 0, EqLowShelf, EqHighShelf, EqLowCut12, EqLowCut24, EqHighCut12, EqHighCut24, EqBandPass, EqNotch, EqTilt, EqAllPass,
+              EqCombFf, EqCombFb, EqLowCut48, EqHighCut48, EqLowCut6, EqHighCut6, EqLowShelf6, EqHighShelf6, EqLowShelf24, EqHighShelf24,
+              EqNotch24, EqBandPass24, EqBandPassFlat, EqFormant };
+const char* eqTypeName (int type);
+bool eqHasGain (int type);          // the gain of the band does something
+bool eqHasHarmonics (int type);     // bell, band pass and notch can add harmonics
+bool eqIsComb (int type);
+struct EqScale { double out = 1.0, gain = 1.0, shift = 1.0, q = 1.0; };
+EqScale eqScale (const FxSlot& s);                                                                  // from the four slot parameters
+constexpr int kEqPresets = 9;
+const char* eqPresetName (int index);
+void eqPreset (int index, std::vector<float>& data);                                                // fills the band table
+void eqSetBand (std::vector<float>& data, int band, int type, float hz, float db, float q, int harm = 0, float fall = 0.5f, int hset = 0);
+void eqUpgrade (FxSlot& s);                                                                         // Equalizer of the first version (8 bands) -> 24 band layout
 constexpr int kCurvePoints = 64;                // Curve Shaper: the gain curve over the whole kick (0..1, 0.5 = unchanged)
 constexpr int kCurvePresets = 8;
 constexpr int kMbData = 10;                     // Multiband: gain L/M/H (dB), up L/M/H, down L/M/H (0..1), linear phase
@@ -20,8 +35,8 @@ constexpr int kMbData = 10;                     // Multiband: gain L/M/H (dB), u
 
 const FxTypeInfo& info (FxType t);
 
-float eqResponseDb (const std::vector<float>& data, float hz, double sampleRate);                 // magnitude of all enabled bands
-std::vector<float> eqResponseCurve (const std::vector<float>& data, int points, double sampleRate);    // log spaced 20 Hz .. 20 kHz, sections built once
+float eqResponseDb (const FxSlot& s, float hz, double sampleRate);                                      // magnitude of all enabled bands
+std::vector<float> eqResponseCurve (const FxSlot& s, int points, double sampleRate, int onlyBand = -1);   // log spaced 20 Hz .. 20 kHz, in dB
 std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sampleRate);            // log spaced 20 Hz .. 20 kHz
 std::vector<float> spectrumDb (const std::vector<float>& buf, double sampleRate, int points);     // log spaced 20 Hz .. 20 kHz, 0 dB = loudest
 // Curve Shaper as points: FxSlot::data = 64 baked values, then [count, (x, y, bend) * count]. The bend of a point shapes the line to

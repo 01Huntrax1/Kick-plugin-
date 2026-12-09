@@ -1,4 +1,5 @@
 #include "KickCore.h"
+#include "KickFxExtra.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1294,16 +1295,14 @@ bool deserializePatch (const std::string& text, KickPatch& p)
             {
                 x = makeFxSlot (FxType::Equalizer);
                 x.on = old.on; x.mix = old.mix; x.trimDb = old.trimDb;
-                auto set = [&] (int band, float type, float f, float g, float q)
-                {
-                    float* b = &x.data[(size_t) band * 6];
-                    b[0] = 1; b[1] = type; b[2] = f; b[3] = g; b[4] = q; b[5] = 0;
-                };
-                set (0, 1, lg (old.p[1], 30.0f, 300.0f), (old.p[0] * 2.0f - 1.0f) * 15.0f, 0.7f);
-                set (1, 0, lg (old.p[3], 100.0f, 8000.0f), (old.p[2] * 2.0f - 1.0f) * 15.0f, lg (old.p[4], 0.3f, 6.0f));
-                set (2, 2, 5000.0f, (old.p[5] * 2.0f - 1.0f) * 15.0f, 0.7f);
-                x.data[3 * 6] = 0.0f;
+                using namespace fxextra;
+                for (int k = 0; k < fxextra::kEqBands; ++k) x.data[(size_t) (k * kEqStride)] = 0.0f;
+                eqSetBand (x.data, 0, EqLowShelf, lg (old.p[1], 30.0f, 300.0f), (old.p[0] * 2.0f - 1.0f) * 15.0f, 0.7f);
+                eqSetBand (x.data, 1, EqBell, lg (old.p[3], 100.0f, 8000.0f), (old.p[2] * 2.0f - 1.0f) * 15.0f, lg (old.p[4], 0.3f, 6.0f));
+                eqSetBand (x.data, 2, EqHighShelf, 5000.0f, (old.p[5] * 2.0f - 1.0f) * 15.0f, 0.7f);
             }
+            else if (old.type == FxType::Equalizer && old.data.size() == 48)
+                fxextra::eqUpgrade (x);
             else if (old.type == FxType::Transient)
             {
                 x = makeFxSlot (FxType::TransientShaper);
