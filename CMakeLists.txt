@@ -28,6 +28,10 @@ if(CETANU_BUILD_TESTS)
     enable_testing()
     add_executable(kick_tests tests/test_core.cpp)
     target_link_libraries(kick_tests PRIVATE kickcore)
+    # the one big test main() keeps many patches on the stack; MSVC's default of 1 MB is not enough
+    if(MSVC)
+        target_link_options(kick_tests PRIVATE /STACK:16777216)
+    endif()
     add_test(NAME kick_core COMMAND kick_tests)
 
     add_executable(kickgen tools/kickgen.cpp)
