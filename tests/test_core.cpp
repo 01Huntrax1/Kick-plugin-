@@ -501,6 +501,29 @@ int main()
         CHECK (lo >= 0.0f && hi <= 1.0f, "curveAt range");
         CHECK (std::fabs (kf::fxextra::curveAt (std::vector<float> (64, 0.5f), 0.37f) - 0.5f) < 1e-6f, "flat curve is unity");
     }
+    {   // Curve Shaper points: bake, read back, fit presets, drive the effect
+        using kf::fxextra::CurveNode;
+        std::vector<float> d;
+        kf::fxextra::curveBake ({ { 0.3f, 0.9f, 0.0f }, { 0.0f, 0.2f, 0.5f }, { 1.0f, 0.5f, 0.0f } }, d);
+        CHECK (kf::fxextra::curveHasNodes (d) && d.size() == 64 + 1 + 9, "baked block size %d", (int) d.size());
+        const auto nd = kf::fxextra::curveNodes (d);
+        CHECK (nd.size() == 3 && nd[0].x == 0.0f && nd[1].x == 0.3f && nd[2].x == 1.0f && nd[0].t == 0.5f, "points come back sorted");
+        CHECK (std::fabs (kf::fxextra::curveNodesAt (nd, 0.3f) - 0.9f) < 1e-5f && std::fabs (d[(size_t) (0.3f * 63.0f)] - 0.9f) < 0.2f, "table follows the points");
+        for (int pr = 0; pr < kf::fxextra::kCurvePresets; ++pr)
+        {
+            std::vector<float> t; kf::fxextra::curvePreset (pr, t);
+            const auto fit = kf::fxextra::curveFit (t);
+            CHECK (fit.size() >= 2 && (int) fit.size() <= kf::fxextra::kCurveMaxNodes, "preset %d fits into %d points", pr, (int) fit.size());
+            float err = 0;
+            for (int i = 0; i < 64; ++i) err = std::max (err, std::fabs (kf::fxextra::curveNodesAt (fit, (float) i / 63.0f) - t[(size_t) i]));
+            CHECK (err < 0.25f, "preset %d fit error %.3f", pr, err);
+        }
+        kf::FxSlot cs = kf::makeFxSlot (kf::FxType::CurveShaper);
+        kf::fxextra::curveBake ({ { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f } }, cs.data);   // 2x gain down to silence
+        std::vector<float> sig (4000, 0.25f);
+        kf::fxextra::run (cs, sig, 44100.0);
+        CHECK (sig.front() > 0.45f && sig.back() < 0.01f, "points drive the gain (%.3f .. %.3f)", sig.front(), sig.back());
+    }
     if (failures == 0) std::printf ("all kick core tests passed\n");
     return failures == 0 ? 0 : 1;
 }

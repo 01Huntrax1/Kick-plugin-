@@ -85,7 +85,7 @@ private:
     std::array<Knob, 9> knobs;
 };
 
-// Curve Shaper: draw the volume curve of the kick, or start from a preset or one of your own shapes
+// Curve Shaper: the volume curve of the kick as points with bendable lines, or start from a preset or one of your own shapes
 class ShaperPanel : public juce::Component
 {
 public:
@@ -97,24 +97,28 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override { last = { -1, -1 }; }
+    void mouseUp (const juce::MouseEvent&) override { dragNode = dragSeg = -1; }
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override { hover = { -1, -1 }; repaint(); }
     void mouseDoubleClick (const juce::MouseEvent&) override;
 
 private:
     struct Shape { juce::String name; bool user = false; std::vector<float> table; };
-    void paintAt (juce::Point<int>, bool erase);
-    void modify (std::function<void (std::vector<float>&)>);   // smooth / flip / reverse the whole curve
-    void apply (const std::vector<float>&);
+    using Nodes = std::vector<kf::fxextra::CurveNode>;
+    Nodes nodes() const;
+    void setNodes (const Nodes&);
+    void modify (std::function<void (Nodes&)>);        // flip / reverse / straighten all points
+    int hitNode (juce::Point<int>, const Nodes&) const;
+    int hitSegment (juce::Point<int>, const Nodes&) const;
+    juce::Point<float> toPixel (float x, float y) const;
     juce::Rectangle<int> thumb (int i) const;
 
     FxContext& c;
     juce::Rectangle<int> graph, shapes;
-    juce::Point<int> last { -1, -1 }, hover { -1, -1 };
-    int anchorY = 0;
+    juce::Point<int> hover { -1, -1 };
+    int dragNode = -1, dragSeg = -1, selNode = -1;
     std::vector<Shape> list;
-    juce::TextButton saveBtn { "SAVE SHAPE" }, resetBtn { "RESET" }, smoothBtn { "SMOOTH" }, flipBtn { "FLIP" }, revBtn { "REVERSE" };
+    juce::TextButton saveBtn { "SAVE SHAPE" }, resetBtn { "RESET" }, straightBtn { "STRAIGHT" }, flipBtn { "FLIP" }, revBtn { "REVERSE" };
 };
 
 // the small signal displays: Filters (response, drag to move cutoff and resonance), Transient Shaper (waveform before / after),

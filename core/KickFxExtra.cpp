@@ -1412,9 +1412,12 @@ void fxCurveShaper (const FxSlot& s, const Param& P, std::vector<float>& b, doub
     const float amount = P (0);
     const int N = (int) b.size();
     if (N < 2) return;
+    const bool pts = curveHasNodes (s.data);
+    const auto nodes = pts ? curveNodes (s.data) : std::vector<CurveNode>();
     for (int i = 0; i < N; ++i)
     {
-        const float gain = 2.0f * curveAt (s.data, (float) i / (float) (N - 1));
+        const float x = (float) i / (float) (N - 1);
+        const float gain = 2.0f * (pts ? curveNodesAt (nodes, x) : curveAt (s.data, x));
         b[(size_t) i] *= 1.0f + amount * (gain - 1.0f);
     }
 }
@@ -1602,6 +1605,91 @@ std::vector<float> spectrumDb (const std::vector<float>& buf, double sr, int poi
 
 const char* const kCurveNames[kCurvePresets] = { "Flat", "Punch", "Soft attack", "Pump", "Fade out", "Gate half", "Scoop", "Stutter" };
 const char* curvePresetName (int i) { return kCurveNames[std::min (std::max (i, 0), kCurvePresets - 1)]; }
+
+bool curveHasNodes (const std::vector<float>& d)
+{
+    if ((int) d.size() < kCurvePoints + 1) return false;
+    const int n = (int) std::lround (d[(size_t) kCurvePoints]);
+    return n >= 2 && n <= kCurveMaxNodes && (int) d.size() >= kCurvePoints + 1 + 3 * n;
+}
+
+float curveNodesAt (const std::vector<CurveNode>& nd, float x)
+{
+    if (nd.empty()) return 0.5f;
+    if (x <= nd.front().x) return nd.front().y;
+    for (size_t i = 0; i + 1 < nd.size(); ++i)
+    {
+        if (x > nd[i + 1].x) continue;
+        const float dx = nd[i + 1].x - nd[i].x;
+        const float u = dx > 1e-6f ? clampf ((x - nd[i].x) / dx, 0.0f, 1.0f) : 1.0f;
+        const float k = std::exp2 (clampf (nd[i].t, -1.0f, 1.0f) * 2.5f);
+        return nd[i].y + (nd[i + 1].y - nd[i].y) * std::pow (u, k);
+    }
+    return nd.back().y;
+}
+
+void curveBake (std::vector<CurveNode> nd, std::vector<float>& d)
+{
+    std::sort (nd.begin(), nd.end(), [] (const CurveNode& a, const CurveNode& b) { return a.x < b.x; });
+    if ((int) nd.size() > kCurveMaxNodes) nd.resize ((size_t) kCurveMaxNodes);
+    while (nd.size() < 2) nd.push_back (nd.empty() ? CurveNode { 0.0f, 0.5f, 0.0f } : CurveNode { 1.0f, nd.back().y, 0.0f });
+    nd.front().x = 0.0f;
+    nd.back().x = 1.0f;
+    for (size_t i = 1; i + 1 < nd.size(); ++i) nd[i].x = clampf (nd[i].x, nd[i - 1].x + 0.004f, 0.996f);
+    for (auto& n : nd) { n.y = clampf (n.y, 0.0f, 1.0f); n.t = clampf (n.t, -1.0f, 1.0f); }
+    d.assign ((size_t) (kCurvePoints + 1 + 3 * (int) nd.size()), 0.0f);
+    for (int i = 0; i < kCurvePoints; ++i) d[(size_t) i] = curveNodesAt (nd, (float) i / (float) (kCurvePoints - 1));
+    d[(size_t) kCurvePoints] = (float) nd.size();
+    for (size_t i = 0; i < nd.size(); ++i)
+    {
+        d[(size_t) (kCurvePoints + 1) + i * 3] = nd[i].x;
+        d[(size_t) (kCurvePoints + 1) + i * 3 + 1] = nd[i].y;
+        d[(size_t) (kCurvePoints + 1) + i * 3 + 2] = nd[i].t;
+    }
+}
+
+std::vector<CurveNode> curveNodes (const std::vector<float>& d)
+{
+    if (curveHasNodes (d))
+    {
+        const int n = (int) std::lround (d[(size_t) kCurvePoints]);
+        std::vector<CurveNode> nd ((size_t) n);
+        for (int i = 0; i < n; ++i)
+            nd[(size_t) i] = { d[(size_t) (kCurvePoints + 1 + 3 * i)], d[(size_t) (kCurvePoints + 2 + 3 * i)], d[(size_t) (kCurvePoints + 3 + 3 * i)] };
+        return nd;
+    }
+    return curveFit (d);
+}
+
+std::vector<CurveNode> curveFit (const std::vector<float>& tIn)
+{
+    std::vector<float> t (tIn.begin(), tIn.begin() + std::min ((int) tIn.size(), kCurvePoints));
+    t.resize ((size_t) kCurvePoints, 0.5f);
+    const int n = kCurvePoints;
+    std::vector<CurveNode> out;
+    for (float tol = 0.012f; tol < 1.0f; tol *= 1.4f)
+    {
+        std::vector<char> keep ((size_t) n, 0);
+        keep[0] = keep[(size_t) n - 1] = 1;
+        std::vector<std::pair<int, int>> stack { { 0, n - 1 } };
+        while (! stack.empty())                                   // Ramer-Douglas-Peucker on the values
+        {
+            const auto [a, b] = stack.back(); stack.pop_back();
+            float worst = 0.0f; int wi = -1;
+            for (int i = a + 1; i < b; ++i)
+            {
+                const float lin = t[(size_t) a] + (t[(size_t) b] - t[(size_t) a]) * (float) (i - a) / (float) (b - a);
+                const float e = std::fabs (t[(size_t) i] - lin);
+                if (e > worst) { worst = e; wi = i; }
+            }
+            if (wi >= 0 && worst > tol) { keep[(size_t) wi] = 1; stack.push_back ({ a, wi }); stack.push_back ({ wi, b }); }
+        }
+        out.clear();
+        for (int i = 0; i < n; ++i) if (keep[(size_t) i]) out.push_back ({ (float) i / (float) (n - 1), t[(size_t) i], 0.0f });
+        if ((int) out.size() <= kCurveMaxNodes) break;
+    }
+    return out;
+}
 
 float curveAt (const std::vector<float>& t, float x)
 {

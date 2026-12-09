@@ -24,6 +24,15 @@ float eqResponseDb (const std::vector<float>& data, float hz, double sampleRate)
 std::vector<float> eqResponseCurve (const std::vector<float>& data, int points, double sampleRate);    // log spaced 20 Hz .. 20 kHz, sections built once
 std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sampleRate);            // log spaced 20 Hz .. 20 kHz
 std::vector<float> spectrumDb (const std::vector<float>& buf, double sampleRate, int points);     // log spaced 20 Hz .. 20 kHz, 0 dB = loudest
+// Curve Shaper as points: FxSlot::data = 64 baked values, then [count, (x, y, bend) * count]. The bend of a point shapes the line to
+// the next point (0 straight, > 0 starts slow, < 0 starts fast). Data without the point block (presets, old patches) is fitted.
+constexpr int kCurveMaxNodes = 24;
+struct CurveNode { float x = 0.0f, y = 0.5f, t = 0.0f; };
+bool curveHasNodes (const std::vector<float>& data);
+std::vector<CurveNode> curveNodes (const std::vector<float>& data);                 // the points of a slot (fitted when it has none)
+std::vector<CurveNode> curveFit (const std::vector<float>& table);                  // points that follow a 64 value table
+float curveNodesAt (const std::vector<CurveNode>& nodes, float x01);
+void curveBake (std::vector<CurveNode> nodes, std::vector<float>& data);            // sorts / clamps the points, writes table and block
 float curveAt (const std::vector<float>& table, float x01);                                       // smooth (Catmull-Rom) value 0..1 at a position over the kick
 void curvePreset (int index, std::vector<float>& table);                                           // 64 points
 const char* curvePresetName (int index);

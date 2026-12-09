@@ -493,19 +493,20 @@ void MultibandPanel::mouseDrag (const juce::MouseEvent& e)
 // ============================================================ Curve Shaper ===
 ShaperPanel::ShaperPanel (FxContext& ctx) : c (ctx)
 {
-    for (auto* b : { &saveBtn, &resetBtn, &smoothBtn, &flipBtn, &revBtn }) addAndMakeVisible (*b);
-    smoothBtn.setTooltip ("Round off the corners of the curve");
+    for (auto* b : { &saveBtn, &resetBtn, &straightBtn, &flipBtn, &revBtn }) addAndMakeVisible (*b);
+    straightBtn.setTooltip ("Make every line between the points straight");
     flipBtn.setTooltip ("Turn the curve upside down around unity gain");
     revBtn.setTooltip ("Mirror the curve in time");
-    smoothBtn.onClick = [this] { modify ([] (std::vector<float>& t)
+    straightBtn.onClick = [this] { modify ([] (Nodes& n) { for (auto& p : n) p.t = 0.0f; }); };
+    flipBtn.onClick = [this] { modify ([] (Nodes& n) { for (auto& p : n) p.y = 1.0f - p.y; }); };
+    revBtn.onClick = [this] { modify ([] (Nodes& n)
     {
-        auto o = t;
-        const int n = (int) t.size();
-        for (int i = 0; i < n; ++i) t[(size_t) i] = 0.25f * o[(size_t) std::max (0, i - 1)] + 0.5f * o[(size_t) i] + 0.25f * o[(size_t) std::min (n - 1, i + 1)];
+        std::reverse (n.begin(), n.end());
+        for (auto& p : n) p.x = 1.0f - p.x;
+        for (size_t i = 0; i + 1 < n.size(); ++i) n[i].t = -n[i + 1].t;   // the bend belongs to the other end of the line now
+        n.back().t = 0.0f;
     }); };
-    flipBtn.onClick = [this] { modify ([] (std::vector<float>& t) { for (auto& v : t) v = 1.0f - v; }); };
-    revBtn.onClick = [this] { modify ([] (std::vector<float>& t) { std::reverse (t.begin(), t.end()); }); };
-    resetBtn.onClick = [this] { c.checkpoint(); std::vector<float> t; kf::fxextra::curvePreset (0, t); apply (t); };
+    resetBtn.onClick = [this] { c.checkpoint(); setNodes ({ { 0.0f, 0.5f, 0.0f }, { 1.0f, 0.5f, 0.0f } }); selNode = -1; };
     saveBtn.onClick = [this]
     {
         auto* w = new juce::AlertWindow ("Save shape", "Name of the shape:", juce::MessageBoxIconType::NoIcon, this);
@@ -518,8 +519,8 @@ ShaperPanel::ShaperPanel (FxContext& ctx) : c (ctx)
             if (r != 1 || safe == nullptr) return;
             const auto name = w->getTextEditorContents ("name").trim();
             const auto* x = safe->c.slot();
-            if (name.isEmpty() || ! x || (int) x->data.size() != kf::fxextra::kCurvePoints) return;
-            safe->c.proc.saveUserShape (name, x->data);
+            if (name.isEmpty() || ! x || (int) x->data.size() < kf::fxextra::kCurvePoints) return;
+            safe->c.proc.saveUserShape (name, std::vector<float> (x->data.begin(), x->data.begin() + kf::fxextra::kCurvePoints));
             safe->rebuildShapes();
             safe->repaint();
         }), true);
@@ -527,15 +528,47 @@ ShaperPanel::ShaperPanel (FxContext& ctx) : c (ctx)
     rebuildShapes();
 }
 
-void ShaperPanel::modify (std::function<void (std::vector<float>&)> fn)
+ShaperPanel::Nodes ShaperPanel::nodes() const
 {
     const auto* x = c.slot();
-    if (! x) return;
-    auto t = x->data;
-    if ((int) t.size() != kf::fxextra::kCurvePoints) t.assign ((size_t) kf::fxextra::kCurvePoints, 0.5f);
+    return x ? kf::fxextra::curveNodes (x->data) : Nodes();
+}
+
+void ShaperPanel::setNodes (const Nodes& n)
+{
+    c.edit ([n] (kf::FxSlot& x) { kf::fxextra::curveBake (n, x.data); }, false);
+    refresh();
+}
+
+void ShaperPanel::modify (std::function<void (Nodes&)> fn)
+{
+    auto n = nodes();
+    if (n.empty()) return;
     c.checkpoint();
-    fn (t);
-    apply (t);
+    fn (n);
+    setNodes (n);
+}
+
+juce::Point<float> ShaperPanel::toPixel (float x, float y) const
+{
+    return { (float) graph.getX() + x * (float) graph.getWidth(), (float) graph.getBottom() - y * (float) graph.getHeight() };
+}
+
+int ShaperPanel::hitNode (juce::Point<int> p, const Nodes& n) const
+{
+    for (int i = (int) n.size() - 1; i >= 0; --i)
+        if (toPixel (n[(size_t) i].x, n[(size_t) i].y).getDistanceFrom (p.toFloat()) < 10.0f) return i;
+    return -1;
+}
+
+int ShaperPanel::hitSegment (juce::Point<int> p, const Nodes& n) const
+{
+    for (size_t i = 0; i + 1 < n.size(); ++i)
+    {
+        const float mx = 0.5f * (n[i].x + n[i + 1].x);
+        if (toPixel (mx, kf::fxextra::curveNodesAt (n, mx)).getDistanceFrom (p.toFloat()) < 9.0f) return (int) i;
+    }
+    return -1;
 }
 
 void ShaperPanel::mouseMove (const juce::MouseEvent& e)
@@ -560,12 +593,6 @@ void ShaperPanel::rebuildShapes()
     }
 }
 
-void ShaperPanel::apply (const std::vector<float>& t)
-{
-    c.edit ([t] (kf::FxSlot& x) { x.data = t; }, false);
-    refresh();
-}
-
 void ShaperPanel::refresh() { repaint(); }
 
 void ShaperPanel::resized()
@@ -582,7 +609,7 @@ void ShaperPanel::resized()
     top.removeFromRight (4);
     flipBtn.setBounds (top.removeFromRight (56));
     top.removeFromRight (4);
-    smoothBtn.setBounds (top.removeFromRight (74));
+    straightBtn.setBounds (top.removeFromRight (80));
     b.removeFromTop (4);
     graph = b;
 }
@@ -601,7 +628,7 @@ void ShaperPanel::paint (juce::Graphics& g)
     if (! x) return;
     g.setColour (theme::dim);
     g.setFont (theme::condensed (12.0f).withExtraKerningFactor (0.06f));
-    g.drawText ("DRAW VOLUME  |  SHIFT = LINE  |  RIGHT = ERASE", getLocalBounds().removeFromTop (24).withTrimmedRight (420), juce::Justification::centredLeft);
+    g.drawText ("CLICK = ADD POINT  |  DRAG LINE = BEND  |  RIGHT = REMOVE", getLocalBounds().removeFromTop (24).withTrimmedRight (440), juce::Justification::centredLeft);
     paintBack (g, graph);
     g.saveState();
     g.reduceClipRegion (graph);
@@ -610,34 +637,26 @@ void ShaperPanel::paint (juce::Graphics& g)
     paintWave (g, c.out, graph, pk, theme::red.withAlpha (0.55f));
     g.setColour (juce::Colours::white.withAlpha (0.2f));
     g.drawHorizontalLine (graph.getCentreY(), (float) graph.getX(), (float) graph.getRight());
-    const auto& t = x->data;
-    if ((int) t.size() == kf::fxextra::kCurvePoints)
+
+    const auto nd = kf::fxextra::curveNodes (x->data);
+    const juce::Colour amber (0xffe0a040);
+    juce::Path p;
+    const int steps = std::max (32, graph.getWidth() / 2);
+    for (int i = 0; i <= steps; ++i)
     {
-        juce::Path p;
-        const int steps = std::max (32, graph.getWidth() / 3);
-        for (int i = 0; i <= steps; ++i)
-        {
-            const float f = (float) i / (float) steps;
-            const float px = (float) graph.getX() + (float) graph.getWidth() * f;
-            const float py = (float) graph.getBottom() - kf::fxextra::curveAt (t, f) * (float) graph.getHeight();
-            if (i == 0) p.startNewSubPath (px, py); else p.lineTo (px, py);
-        }
-        juce::Path fill (p);
-        fill.lineTo ((float) graph.getRight(), (float) graph.getBottom());
-        fill.lineTo ((float) graph.getX(), (float) graph.getBottom());
-        fill.closeSubPath();
-        g.setColour (juce::Colour (0xffe0a040).withAlpha (0.12f));
-        g.fillPath (fill);
-        g.setColour (juce::Colour (0xffe0a040));
-        g.strokePath (p, juce::PathStrokeType (2.0f));
-        g.setColour (juce::Colour (0xffe0a040).withAlpha (0.55f));
-        for (int i = 0; i < kf::fxextra::kCurvePoints; i += 2)
-        {
-            const float px = (float) graph.getX() + (float) graph.getWidth() * (float) i / (float) (kf::fxextra::kCurvePoints - 1);
-            const float py = (float) graph.getBottom() - t[(size_t) i] * (float) graph.getHeight();
-            g.fillEllipse (px - 1.5f, py - 1.5f, 3.0f, 3.0f);
-        }
+        const float f = (float) i / (float) steps;
+        const auto pt = toPixel (f, kf::fxextra::curveNodesAt (nd, f));
+        if (i == 0) p.startNewSubPath (pt); else p.lineTo (pt);
     }
+    juce::Path fill (p);
+    fill.lineTo ((float) graph.getRight(), (float) graph.getBottom());
+    fill.lineTo ((float) graph.getX(), (float) graph.getBottom());
+    fill.closeSubPath();
+    g.setColour (amber.withAlpha (0.12f));
+    g.fillPath (fill);
+    g.setColour (amber);
+    g.strokePath (p, juce::PathStrokeType (2.0f));
+
     // axes: time in ms along the bottom, gain on the right (the middle line is unity)
     const double lenMs = c.in.empty() ? 400.0 : (double) c.in.size() / c.sr * 1000.0;
     double step = 1000.0;
@@ -655,12 +674,35 @@ void ShaperPanel::paint (juce::Graphics& g)
     g.drawText ("x2", graph.getRight() - 34, graph.getY() + 2, 30, 12, juce::Justification::right);
     g.drawText ("x1", graph.getRight() - 34, graph.getCentreY() - 13, 30, 12, juce::Justification::right);
     g.drawText ("0", graph.getRight() - 34, graph.getBottom() - 26, 30, 12, juce::Justification::right);
-    if (hover.x >= 0 && (int) t.size() == kf::fxextra::kCurvePoints)
+
+    // bend handles in the middle of each line, then the points
+    for (size_t i = 0; i + 1 < nd.size(); ++i)
+    {
+        if (std::fabs (nd[i + 1].y - nd[i].y) < 0.01f) continue;
+        const float mx = 0.5f * (nd[i].x + nd[i + 1].x);
+        const auto hp = toPixel (mx, kf::fxextra::curveNodesAt (nd, mx));
+        juce::Path d;
+        d.addQuadrilateral (hp.x, hp.y - 5.0f, hp.x + 5.0f, hp.y, hp.x, hp.y + 5.0f, hp.x - 5.0f, hp.y);
+        g.setColour (amber.withAlpha (dragSeg == (int) i ? 0.9f : 0.35f));
+        g.fillPath (d);
+        g.setColour (amber);
+        g.strokePath (d, juce::PathStrokeType (1.0f));
+    }
+    for (int i = 0; i < (int) nd.size(); ++i)
+    {
+        const auto pt = toPixel (nd[(size_t) i].x, nd[(size_t) i].y);
+        const bool on = i == selNode || i == dragNode;
+        g.setColour (on ? theme::red : juce::Colour (0xff201410));
+        g.fillEllipse (pt.x - 6.0f, pt.y - 6.0f, 12.0f, 12.0f);
+        g.setColour (on ? juce::Colours::white : amber);
+        g.drawEllipse (pt.x - 6.0f, pt.y - 6.0f, 12.0f, 12.0f, 1.6f);
+    }
+    if (hover.x >= 0)
     {
         const float f = (float) (hover.x - graph.getX()) / (float) graph.getWidth();
-        const float gn = 2.0f * kf::fxextra::curveAt (t, f);
+        const float gn = 2.0f * kf::fxextra::curveNodesAt (nd, f);
         const juce::String db = gn < 0.001f ? juce::String ("-inf dB") : juce::String (20.0f * std::log10 (gn), 1) + " dB";
-        g.setColour (juce::Colours::white.withAlpha (0.25f));
+        g.setColour (juce::Colours::white.withAlpha (0.2f));
         g.drawVerticalLine (hover.x, (float) graph.getY(), (float) graph.getBottom());
         g.setColour (juce::Colours::white.withAlpha (0.85f));
         g.setFont (theme::mono (11.0f, true));
@@ -673,50 +715,20 @@ void ShaperPanel::paint (juce::Graphics& g)
         const auto r = thumb (i);
         if (r.getBottom() > shapes.getBottom()) break;
         paintBack (g, r);
-        juce::Path p;
+        juce::Path tp;
         const auto& tb = list[(size_t) i].table;
         for (size_t k = 0; k < tb.size(); ++k)
         {
             const float px = (float) r.getX() + 4.0f + (float) (r.getWidth() - 8) * (float) k / (float) (tb.size() - 1);
             const float py = (float) r.getBottom() - 4.0f - tb[k] * (float) (r.getHeight() - 8);
-            if (k == 0) p.startNewSubPath (px, py); else p.lineTo (px, py);
+            if (k == 0) tp.startNewSubPath (px, py); else tp.lineTo (px, py);
         }
-        g.setColour (list[(size_t) i].user ? theme::red : juce::Colour (0xffe0a040));
-        g.strokePath (p, juce::PathStrokeType (1.2f));
+        g.setColour (list[(size_t) i].user ? theme::red : amber);
+        g.strokePath (tp, juce::PathStrokeType (1.2f));
         g.setColour (theme::dim);
         g.setFont (theme::condensed (10.0f));
         g.drawText (list[(size_t) i].name, r.reduced (3, 1), juce::Justification::topLeft, true);
     }
-}
-
-void ShaperPanel::paintAt (juce::Point<int> p, bool erase)
-{
-    const auto* x = c.slot();
-    if (! x) return;
-    const int n = kf::fxextra::kCurvePoints;
-    auto valueAt = [&] (int py)
-    {
-        float v = erase ? 0.5f : juce::jlimit (0.0f, 1.0f, ((float) graph.getBottom() - (float) py) / (float) graph.getHeight());
-        if (std::fabs (v - 0.5f) < 0.012f) v = 0.5f;           // snaps to unity gain
-        return v;
-    };
-    const float v = valueAt (p.y);
-    auto idxOf = [&] (int px) { return juce::jlimit (0, n - 1, (int) std::lround ((double) (px - graph.getX()) / graph.getWidth() * (n - 1))); };
-    const int i1 = idxOf (p.x);
-    const int i0 = last.x < 0 ? i1 : idxOf (last.x);
-    const float v0 = last.x < 0 ? v : valueAt (last.y);
-    c.edit ([=] (kf::FxSlot& s)
-    {
-        if ((int) s.data.size() != n) s.data.assign ((size_t) n, 0.5f);
-        const int lo = std::min (i0, i1), hi = std::max (i0, i1);
-        for (int i = lo; i <= hi; ++i)
-        {
-            const float f = hi == lo ? 1.0f : (float) (i - i0) / (float) (i1 - i0);
-            s.data[(size_t) i] = juce::jlimit (0.0f, 1.0f, v0 + (v - v0) * f);
-        }
-    }, false);
-    last = p;
-    refresh();
 }
 
 void ShaperPanel::mouseDown (const juce::MouseEvent& e)
@@ -739,33 +751,90 @@ void ShaperPanel::mouseDown (const juce::MouseEvent& e)
                     if (id == 1 && safe != nullptr) { safe->c.proc.deleteUserShape (name); safe->rebuildShapes(); safe->repaint(); }
                 });
             }
-            else { c.checkpoint(); apply (list[(size_t) i].table); }
+            else
+            {
+                c.checkpoint();
+                selNode = -1;
+                setNodes (kf::fxextra::curveFit (list[(size_t) i].table));
+            }
             return;
         }
         return;
     }
     if (! graph.contains (e.getPosition())) return;
+    auto nd = nodes();
+    if (nd.empty()) return;
     c.checkpoint();
-    last = { -1, -1 };
-    anchorY = e.y;
-    paintAt (e.getPosition(), e.mods.isPopupMenu());
+    const int hn = hitNode (e.getPosition(), nd);
+    if (e.mods.isPopupMenu())
+    {
+        if (hn > 0 && hn + 1 < (int) nd.size()) { nd.erase (nd.begin() + hn); selNode = -1; setNodes (nd); }
+        return;
+    }
+    if (hn >= 0) { selNode = dragNode = hn; repaint(); return; }
+    const int hs = hitSegment (e.getPosition(), nd);
+    if (hs >= 0) { dragSeg = hs; repaint(); return; }
+    if ((int) nd.size() >= kf::fxextra::kCurveMaxNodes) return;
+    // a click on empty space adds a point there and picks it up
+    const float fx = juce::jlimit (0.01f, 0.99f, (float) (e.x - graph.getX()) / (float) graph.getWidth());
+    const float fy = juce::jlimit (0.0f, 1.0f, (float) (graph.getBottom() - e.y) / (float) graph.getHeight());
+    kf::fxextra::CurveNode nn { fx, fy, 0.0f };
+    size_t at = 1;
+    while (at < nd.size() - 1 && nd[at].x < fx) ++at;
+    nd.insert (nd.begin() + (long) at, nn);
+    selNode = dragNode = (int) at;
+    setNodes (nd);
 }
 
 void ShaperPanel::mouseDrag (const juce::MouseEvent& e)
 {
-    if (last.x < 0) return;
+    auto nd = nodes();
+    if (nd.empty()) return;
     hover = e.getPosition();
-    // shift keeps the height you started at (straight lines), right button erases back to unity
-    paintAt ({ juce::jlimit (graph.getX(), graph.getRight(), e.x), juce::jlimit (graph.getY(), graph.getBottom(), e.mods.isShiftDown() ? anchorY : e.y) }, e.mods.isPopupMenu());
+    float fy = juce::jlimit (0.0f, 1.0f, (float) (graph.getBottom() - e.y) / (float) graph.getHeight());
+    if (std::fabs (fy - 0.5f) < 0.012f) fy = 0.5f;                  // snaps to unity gain
+    if (dragNode >= 0 && dragNode < (int) nd.size())
+    {
+        auto& n = nd[(size_t) dragNode];
+        n.y = fy;
+        if (dragNode > 0 && dragNode + 1 < (int) nd.size())
+        {
+            const float fx = (float) (e.x - graph.getX()) / (float) graph.getWidth();
+            n.x = juce::jlimit (nd[(size_t) dragNode - 1].x + 0.004f, nd[(size_t) dragNode + 1].x - 0.004f, fx);
+        }
+        setNodes (nd);
+    }
+    else if (dragSeg >= 0 && dragSeg + 1 < (int) nd.size())
+    {
+        // bend: the middle of the line follows the mouse height
+        const float y0 = nd[(size_t) dragSeg].y, y1 = nd[(size_t) dragSeg + 1].y;
+        if (std::fabs (y1 - y0) > 0.01f)
+        {
+            const float frac = juce::jlimit (0.03f, 0.97f, (fy - y0) / (y1 - y0));
+            const float k = std::log (frac) / std::log (0.5f);
+            nd[(size_t) dragSeg].t = juce::jlimit (-1.0f, 1.0f, std::log2 (k) / 2.5f);
+            setNodes (nd);
+        }
+    }
 }
 
 void ShaperPanel::mouseDoubleClick (const juce::MouseEvent& e)
 {
     if (! graph.contains (e.getPosition())) return;
-    // double click flattens the curve to unity gain
-    c.checkpoint();
-    apply (std::vector<float> ((size_t) kf::fxextra::kCurvePoints, 0.5f));
-    last = { -1, -1 };
+    auto nd = nodes();
+    const int hn = hitNode (e.getPosition(), nd);
+    if (hn > 0 && hn + 1 < (int) nd.size())
+    {
+        c.checkpoint();
+        nd.erase (nd.begin() + hn);
+        selNode = dragNode = -1;
+        setNodes (nd);
+    }
+    else
+    {
+        const int hs = hitSegment (e.getPosition(), nd);
+        if (hs >= 0) { c.checkpoint(); nd[(size_t) hs].t = 0.0f; setNodes (nd); }   // double click on the bend handle straightens the line
+    }
 }
 
 // =================================================== Filters / Transient / Finisher

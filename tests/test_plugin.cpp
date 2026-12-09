@@ -99,7 +99,7 @@ int main (int argc, char** argv)
                 { kf::FxType::Multiband, "fx_multiband" } };
             for (auto& pg : pages)
             {
-                p.edit ([t = pg.first] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); k.slots[0].rack.add (t); });
+                p.edit ([t = pg.first] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); k.slots[0].rack.add (t); if (t == kf::FxType::CurveShaper) kf::fxextra::curveBake ({ { 0.0f, 0.5f, 0.0f }, { 0.08f, 0.95f, -0.4f }, { 0.45f, 0.35f, 0.6f }, { 1.0f, 0.15f, 0.0f } }, k.slots[0].rack.slots[0].data); });
                 ed->showRackForTest (0); ed->showRackForTest (1); shot (pg.second);
             }
         }
