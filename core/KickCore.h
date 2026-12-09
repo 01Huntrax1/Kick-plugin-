@@ -58,6 +58,37 @@ struct Mseg
     void sort();                                    // keeps the nodes in time order
 };
 
+// ------------------------------------------------------- modulation ------
+// Every layer owns 10 node envelopes (up to 16 nodes, like the MSEG, optionally looping). An envelope is assigned to a knob of the
+// layer's effects (FxSlot::mods) or to a synth parameter (ModBank::synth) with an amount from -1 to +1: the value of the knob becomes
+// knob + amount * envelope(t), t = time since the start of the layer.
+constexpr int kModEnvs = 10;
+constexpr int kModNodes = 16;
+constexpr int kMaxModAssign = 24;                    // per effect slot and for the synth
+constexpr int kModParamMix = 6, kModParamTrim = 7;   // effect targets: 0..5 knobs, then MIX and TRIM
+enum SynthTarget : int { SynPitch = 0, SynDrive, SynNoise, SynColor, SynHarmonic, SynLevel, SynCount };
+const char* synthTargetName (int t);
+struct ModEnv
+{
+    int count = 2;
+    bool loop = false;                               // repeats after its last node
+    std::array<MsegNode, kModNodes> n;
+    ModEnv() { n[0] = { 0.0f, 1.0f, 0.0f }; n[1] = { 300.0f, 0.0f, 0.0f }; }
+    float eval (float tMs) const;                    // 0..1
+    void sort();
+    bool isDefault() const;
+};
+struct ModAssign { int src = 0; int param = 0; float amount = 0.5f; };
+struct ModBank
+{
+    std::array<ModEnv, kModEnvs> env;
+    std::vector<ModAssign> synth;                    // targets: SynthTarget
+    bool uses (int src) const;                       // not only synth: the effect slots are asked by the caller
+    float amountFor (int target) const;              // sum of the amounts assigned to a synth target (for the knob rings)
+};
+bool modAssign (std::vector<ModAssign>& list, int src, int param, float amount);   // adds or replaces; false when the list is full
+void modRemove (std::vector<ModAssign>& list, int src, int param);
+
 // Factory synth sounds: the layers of the style patches, sorted by role (Punch, Crunch, Rumble, Transient, Tail)
 // ------------------------------------------------------------- layer FX ---
 // Every layer owns a rack of effects (processed in order, before the layer is levelled).
@@ -92,6 +123,7 @@ struct FxSlot
     std::array<float, kFxParams> p { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };   // all 0..1
     float mix = 1.0f;       // 0..1 dry/wet
     float trimDb = 0.0f;    // -24..+12 on the wet signal
+    std::vector<ModAssign> mods;   // envelopes of the layer that move the knobs of this effect
     std::vector<float> data; // extra payload of some effects (Equalizer bands, Curve Shaper table, Multiband band settings, Finisher switches)
     std::string irName;     // Convolution, mode User IR: the impulse response (a Sound Vault file); only the name is serialised
     std::shared_ptr<const SampleData> ir;
@@ -107,7 +139,8 @@ struct Rack
     void move (int i, int delta);
 };
 // Processes a buffer in place through the rack.
-void processRack (const Rack& rack, std::vector<float>& buf, double sampleRate);
+// With a bank, the envelopes assigned to the effects move their knobs over time.
+void processRack (const Rack& rack, std::vector<float>& buf, double sampleRate, const ModBank* bank = nullptr);
 void randomizeRack (Rack& rack, uint32_t seed);
 
 struct SlotParams
@@ -126,6 +159,7 @@ struct SlotParams
 
     Rack rack;                  // this layer's effects
     Mseg ampMseg, pitchMseg;    // sample layers: amplitude and pitch over time
+    ModBank mod;                // the layer's modulation envelopes and what they move
 
     // Synthesis shape (set by the randomizer / styles)
     float f0 = 220.0f;          // start frequency (Hz)

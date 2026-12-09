@@ -205,6 +205,7 @@ void rollSlotFromSpec (SlotParams& s, Role role, const RoleSpec& sp, Rng& rng, b
     s = SlotParams();
     s.rack = old.rack;                                   // the layer's effects are the user's, a roll keeps them
     s.ampMseg = old.ampMseg; s.pitchMseg = old.pitchMseg;
+    s.mod = old.mod;
     s.sampleName = old.sampleName; s.sample = old.sample;
     s.sampleStart = old.sampleStart; s.sampleEnd = old.sampleEnd;
     s.active = true;
@@ -323,6 +324,7 @@ static void resetSynthSlot (SlotParams& s)
     s.sampleStart = keep.sampleStart; s.sampleEnd = keep.sampleEnd;
     s.rack = keep.rack;
     s.ampMseg = keep.ampMseg; s.pitchMseg = keep.pitchMseg;
+    s.mod = keep.mod;
 }
 
 void randomize (KickPatch& patch, uint32_t seed, float chaos)
@@ -443,24 +445,46 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
     const float noiseMix = clampf (s.noise, 0.0f, 1.0f);
     const float harm = clampf (s.harmonic, 0.0f, 1.0f);
 
+    // modulation: the values that the envelopes move are looked up every 16 samples
+    const bool modded = ! s.mod.synth.empty();
+    constexpr int kBlk = 16;
+    float modSemis = 0.0f, modLevel = 1.0f;
+    float curDrive = drive, curNoise = noiseMix, curHarm = harm, curA = a, curNorm = nzNorm, curDriveNorm = driveNorm;
     for (int i = 0; i < n; ++i)
     {
         const double t = (double) i / sr;
-        const double f = ((double) s.f1 + ((double) s.f0 - (double) s.f1) * std::exp (-t / tcSweep)) * ratio;
+        if (modded && i % kBlk == 0)
+        {
+            float add[SynCount] = {};
+            const float ms = (float) ((t + 0.5 * kBlk / sr) * 1000.0);
+            for (const auto& m : s.mod.synth)
+                if (m.src >= 0 && m.src < kModEnvs && m.param >= 0 && m.param < SynCount) add[m.param] += m.amount * s.mod.env[(size_t) m.src].eval (ms);
+            modSemis = add[SynPitch] * 24.0f;
+            curDrive = std::max (1.0f, drive + add[SynDrive] * 12.0f);
+            curDriveNorm = curDrive > 1.001f ? 1.0f / std::tanh (curDrive) : 1.0f;
+            curNoise = clampf (noiseMix + add[SynNoise], 0.0f, 1.0f);
+            curHarm = clampf (harm + add[SynHarmonic], 0.0f, 1.0f);
+            const float col = clampf (color + add[SynColor], 0.0f, 1.0f);
+            curA = 0.03f + 0.95f * col * col;
+            curNorm = 1.0f / std::sqrt (curA / (2.0f - curA));
+            modLevel = std::max (0.0f, 1.0f + add[SynLevel] * (add[SynLevel] > 0.0f ? 3.0f : 1.0f));
+        }
+        const double f = ((double) s.f1 + ((double) s.f0 - (double) s.f1) * std::exp (-t / tcSweep)) * ratio
+                         * (modSemis != 0.0f ? (double) std::pow (2.0f, modSemis / 12.0f) : 1.0);
         phase += f / sr;
         const double ph = 2.0 * kPi * phase;
         float x = (float) std::sin (ph);
-        if (harm > 0.0f) x += harm * (float) std::sin (2.0 * ph + 0.5);
-        if (noiseMix > 0.0f)
+        if (curHarm > 0.0f) x += curHarm * (float) std::sin (2.0 * ph + 0.5);
+        if (curNoise > 0.0f)
         {
-            lp += a * (rng.bipolar() - lp);
-            x = x * (1.0f - noiseMix) + noiseMix * lp * nzNorm * 1.2f;
+            lp += curA * (rng.bipolar() - lp);
+            x = x * (1.0f - curNoise) + curNoise * lp * curNorm * 1.2f;
         }
-        if (drive > 1.001f) x = std::tanh (drive * x) * driveNorm;
+        if (curDrive > 1.001f) x = std::tanh (curDrive * x) * curDriveNorm;
 
         const double att = t >= atk ? 1.0 : (t / atk);
         const float env = (float) ((att * att * (3.0 - 2.0 * att)) * std::exp (-t / tcDecay));
-        x *= env;
+        x *= env * modLevel;
         out[(size_t) i] = x;
     }
     return out;
@@ -469,7 +493,7 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
 void finishSlot (std::vector<float>& out, const SlotParams& s, double sr)
 {
     // the layer's own effects come first; fades, declick and levelling follow
-    if (s.rack.count > 0) processRack (s.rack, out, sr);
+    if (s.rack.count > 0) processRack (s.rack, out, sr, &s.mod);
     const int n = (int) out.size();
 
     // user fades
@@ -1069,6 +1093,22 @@ std::string serializePatch (const KickPatch& p)
             for (int k = 0; k < m.count; ++k) o << " t" << k << "=" << m.n[(size_t) k].timeMs << " l" << k << "=" << m.n[(size_t) k].level << " c" << k << "=" << m.n[(size_t) k].curve;
             o << "\n";
         }
+    for (int i = 0; i < kMaxSlots; ++i)
+    {
+        const auto& bk = p.slots[(size_t) i].mod;
+        for (int e = 0; e < kModEnvs; ++e)
+        {
+            const auto& m = bk.env[(size_t) e];
+            if (m.isDefault()) continue;
+            o << "M " << i << " " << e << " loop=" << m.loop << " n=" << m.count;
+            for (int k = 0; k < m.count; ++k) o << " t" << k << "=" << m.n[(size_t) k].timeMs << " l" << k << "=" << m.n[(size_t) k].level << " c" << k << "=" << m.n[(size_t) k].curve;
+            o << "\n";
+        }
+        for (const auto& a : bk.synth) o << "y " << i << " src=" << a.src << " par=" << a.param << " amt=" << a.amount << "\n";
+        const auto& rk = p.slots[(size_t) i].rack;
+        for (int j = 0; j < rk.count; ++j)
+            for (const auto& a : rk.slots[(size_t) j].mods) o << "a " << i << " " << j << " src=" << a.src << " par=" << a.param << " amt=" << a.amount << "\n";
+    }
     for (int j = 0; j < p.masterRack.count; ++j)
     {
         const auto& x = p.masterRack.slots[(size_t) j];
@@ -1152,9 +1192,11 @@ bool deserializePatch (const std::string& text, KickPatch& p)
         if (kind.empty()) continue;
         int idx = 0;
         int idx2 = 0;
-        if (kind == "s" || kind == "e") ls >> idx;
-        if (kind == "r" || kind == "m") ls >> idx >> idx2;
+        if (kind == "s" || kind == "e" || kind == "y") ls >> idx;
+        if (kind == "r" || kind == "m" || kind == "M" || kind == "a") ls >> idx >> idx2;
         if (kind == "R") ls >> idx2;
+        ModAssign pendingMod;
+        bool isModLine = false;
         for (auto& [k, v] : parseKV (ls))
         {
             const double d = std::atof (v.c_str());
@@ -1205,6 +1247,30 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "sen") s.sampleEnd = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "sname") s.sampleName = decodeToken (v);
             }
+            else if ((kind == "a" || kind == "y") && idx >= 0 && idx < kMaxSlots)
+            {
+                isModLine = true;
+                if (k == "src") pendingMod.src = std::min (std::max (iv, 0), kModEnvs - 1);
+                else if (k == "par") pendingMod.param = std::min (std::max (iv, 0), 7);
+                else if (k == "amt") pendingMod.amount = clampf ((float) d, -1.0f, 1.0f);
+            }
+            else if (kind == "M" && idx >= 0 && idx < kMaxSlots && idx2 >= 0 && idx2 < kModEnvs)
+            {
+                auto& m = r.slots[(size_t) idx].mod.env[(size_t) idx2];
+                if (k == "loop") m.loop = iv != 0;
+                else if (k == "n") m.count = std::min (std::max (iv, 0), kModNodes);
+                else if (k.size() >= 2 && (k[0] == 't' || k[0] == 'l' || k[0] == 'c') && k.substr (1).find_first_not_of ("0123456789") == std::string::npos)
+                {
+                    const int ni = std::atoi (k.c_str() + 1);
+                    if (ni >= 0 && ni < kModNodes)
+                    {
+                        auto& nd = m.n[(size_t) ni];
+                        if (k[0] == 't') nd.timeMs = clampf ((float) d, 0.0f, 20000.0f);
+                        else if (k[0] == 'l') nd.level = clampf ((float) d, 0.0f, 1.0f);
+                        else nd.curve = clampf ((float) d, -1.0f, 1.0f);
+                    }
+                }
+            }
             else if (kind == "m" && idx >= 0 && idx < kMaxSlots && idx2 >= 0 && idx2 < 2)
             {
                 auto& m = idx2 == 0 ? r.slots[(size_t) idx].ampMseg : r.slots[(size_t) idx].pitchMseg;
@@ -1237,7 +1303,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                     std::string tok;
                     while (std::getline (ds, tok, ',') && x.data.size() < 256) x.data.push_back (std::strtof (tok.c_str(), nullptr));
                 }
-                else if (k == "mode") x.mode = std::min (std::max (iv, 0), 11);
+                else if (k == "mode") x.mode = std::min (std::max (iv, 0), 47);
                 else if (k == "mix") x.mix = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "trim") x.trimDb = clampf ((float) d, -24.0f, 12.0f);
                 else if (k.size() == 2 && k[0] == 'p' && k[1] >= '0' && k[1] < '0' + kFxParams) x.p[(size_t) (k[1] - '0')] = clampf ((float) d, 0.0f, 1.0f);
@@ -1270,6 +1336,15 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "gain") b.gainDb = clampf ((float) d, -24.0f, 24.0f);
                 else if (k == "q") b.q = clampf ((float) d, 0.1f, 18.0f);
             }
+        }
+        if (isModLine && idx >= 0 && idx < kMaxSlots)
+        {
+            if (kind == "y")
+            {
+                if (pendingMod.param < SynCount) modAssign (r.slots[(size_t) idx].mod.synth, pendingMod.src, pendingMod.param, pendingMod.amount);
+            }
+            else if (idx2 >= 0 && idx2 < kRackSlots)
+                modAssign (r.slots[(size_t) idx].rack.slots[(size_t) idx2].mods, pendingMod.src, pendingMod.param, pendingMod.amount);
         }
     }
     // racks saved before the newer filter, EQ, transient and comb: carry them over to the new effects

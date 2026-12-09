@@ -300,6 +300,75 @@ void Mseg::sort()
     std::stable_sort (n.begin(), n.begin() + count, [] (const MsegNode& a, const MsegNode& b) { return a.timeMs < b.timeMs; });
 }
 
+float ModEnv::eval (float t) const
+{
+    const int c = std::min (count, kModNodes);
+    if (c <= 0) return 0.0f;
+    if (loop && c >= 2)
+    {
+        const float len = n[(size_t) c - 1].timeMs - n[0].timeMs;
+        if (len > 1.0f && t > n[0].timeMs) t = n[0].timeMs + std::fmod (t - n[0].timeMs, len);
+    }
+    if (t <= n[0].timeMs || c == 1) return clampf (n[0].level, 0.0f, 1.0f);
+    for (int i = 1; i < c; ++i)
+    {
+        const auto& a = n[(size_t) i - 1];
+        const auto& b = n[(size_t) i];
+        if (t > b.timeMs) continue;
+        const float span = b.timeMs - a.timeMs;
+        if (span <= 1e-6f) return clampf (b.level, 0.0f, 1.0f);
+        const float f = clampf ((t - a.timeMs) / span, 0.0f, 1.0f);
+        return clampf (a.level + (b.level - a.level) * std::pow (f, std::exp (clampf (b.curve, -1.0f, 1.0f) * 2.5f)), 0.0f, 1.0f);
+    }
+    return clampf (n[(size_t) c - 1].level, 0.0f, 1.0f);
+}
+
+void ModEnv::sort()
+{
+    std::stable_sort (n.begin(), n.begin() + std::min (count, kModNodes), [] (const MsegNode& a, const MsegNode& b) { return a.timeMs < b.timeMs; });
+}
+
+bool ModEnv::isDefault() const
+{
+    const ModEnv d;
+    if (count != d.count || loop != d.loop) return false;
+    for (int i = 0; i < count; ++i)
+        if (n[(size_t) i].timeMs != d.n[(size_t) i].timeMs || n[(size_t) i].level != d.n[(size_t) i].level || n[(size_t) i].curve != d.n[(size_t) i].curve) return false;
+    return true;
+}
+
+const char* synthTargetName (int t)
+{
+    static const char* names[SynCount] = { "PITCH", "DRIVE", "NOISE", "COLOR", "HARMONIC", "LEVEL" };
+    return t >= 0 && t < SynCount ? names[t] : "";
+}
+
+bool ModBank::uses (int src) const
+{
+    for (auto& a : synth) if (a.src == src) return true;
+    return false;
+}
+
+float ModBank::amountFor (int target) const
+{
+    float sum = 0.0f;
+    for (auto& a : synth) if (a.param == target) sum += a.amount;
+    return sum;
+}
+
+bool modAssign (std::vector<ModAssign>& list, int src, int param, float amount)
+{
+    for (auto& a : list) if (a.src == src && a.param == param) { a.amount = clampf (amount, -1.0f, 1.0f); return true; }
+    if ((int) list.size() >= kMaxModAssign) return false;
+    list.push_back ({ src, param, clampf (amount, -1.0f, 1.0f) });
+    return true;
+}
+
+void modRemove (std::vector<ModAssign>& list, int src, int param)
+{
+    list.erase (std::remove_if (list.begin(), list.end(), [&] (const ModAssign& a) { return a.src == src && a.param == param; }), list.end());
+}
+
 void Rack::remove (int i)
 {
     if (i < 0 || i >= count) return;
@@ -382,14 +451,127 @@ FxProbe probeEffect (const FxSlot& slot, double sr, int what)
     return pr;
 }
 
-void processRack (const Rack& rack, std::vector<float>& buf, double sr)
+namespace
+{
+// An effect whose knobs move: the effect is rendered at a few "anchor" settings along the way (more where the knobs move fast)
+// and the renders are cross faded, so every effect can be modulated without changing its own code. MIX and TRIM move per sample.
+void runModulated (const FxSlot& s, const ModBank& bank, std::vector<float>& buf, double sr, std::vector<float>& outWet,
+                   std::vector<float>& outMix, std::vector<float>& outTrim)
+{
+    const size_t n = buf.size();
+    constexpr size_t B = 32;
+    const size_t nb = (n + B - 1) / B;
+    std::array<std::vector<float>, 8> traj;
+    std::array<bool, 8> moving {};
+    for (int j = 0; j < 8; ++j)
+    {
+        const float base = j < kFxParams ? s.p[(size_t) j] : (j == kModParamMix ? s.mix : (s.trimDb + 24.0f) / 36.0f);
+        traj[(size_t) j].assign (nb, base);
+    }
+    for (const auto& a : s.mods)
+    {
+        if (a.src < 0 || a.src >= kModEnvs || a.param < 0 || a.param > 7) continue;
+        if (a.param < kFxParams && a.param >= fxTypeInfo (s.type).numParams) continue;
+        moving[(size_t) a.param] = true;
+        for (size_t b = 0; b < nb; ++b)
+        {
+            const float ms = (float) (((double) b + 0.5) * (double) B * 1000.0 / sr);
+            traj[(size_t) a.param][b] += a.amount * bank.env[(size_t) a.src].eval (ms);
+        }
+    }
+    for (int j = 0; j < 8; ++j)
+        for (float& v : traj[(size_t) j]) v = clampf (v, 0.0f, 1.0f);
+
+    // how far the knobs travel: anchors are spread evenly along that path
+    std::vector<double> path (nb, 0.0);
+    for (size_t b = 1; b < nb; ++b)
+    {
+        double step = 0.0;
+        for (int j = 0; j < kFxParams; ++j) if (moving[(size_t) j]) step += std::fabs (traj[(size_t) j][b] - traj[(size_t) j][b - 1]);
+        path[b] = path[b - 1] + step;
+    }
+    const bool heavy = s.type == FxType::Reverb || s.type == FxType::CloudSeed || s.type == FxType::Convolution
+                       || s.type == FxType::Granular || s.type == FxType::Spectral || s.type == FxType::Warp;
+    const int maxAnchors = heavy ? 5 : 12;
+    int K = 1;
+    if (path.back() > 1e-4 && nb > 1) K = std::min (maxAnchors, 2 + (int) std::ceil (path.back() / 0.08));
+    std::vector<size_t> anchor;      // block indices
+    if (K == 1) anchor.push_back (0);
+    else
+    {
+        for (int k = 0; k < K; ++k)
+        {
+            const double target = path.back() * (double) k / (double) (K - 1);
+            size_t b = (size_t) (std::lower_bound (path.begin(), path.end(), target - 1e-12) - path.begin());
+            b = std::min (b, nb - 1);
+            if (k == 0) b = 0;
+            if (k == K - 1) b = nb - 1;
+            if (anchor.empty() || b > anchor.back()) anchor.push_back (b);
+        }
+    }
+    const size_t A = anchor.size();
+    std::vector<std::vector<float>> renders (A);
+    for (size_t k = 0; k < A; ++k)
+    {
+        FxSlot c = s;
+        c.mods.clear();
+        for (int j = 0; j < kFxParams; ++j) c.p[(size_t) j] = traj[(size_t) j][anchor[k]];
+        renders[k] = buf;
+        runEffect (c, renders[k], sr);
+    }
+    outWet.assign (n, 0.0f);
+    std::vector<double> pos (A);
+    for (size_t k = 0; k < A; ++k) pos[k] = ((double) anchor[k] + 0.5) * (double) B;
+    size_t seg = 0;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double x = (double) i;
+        if (A == 1 || x <= pos[0]) outWet[i] = renders[0][i];
+        else if (x >= pos[A - 1]) outWet[i] = renders[A - 1][i];
+        else
+        {
+            while (seg + 2 < A && x > pos[seg + 1]) ++seg;
+            const float f = (float) ((x - pos[seg]) / std::max (1.0, pos[seg + 1] - pos[seg]));
+            outWet[i] = renders[seg][i] * (1.0f - f) + renders[seg + 1][i] * f;
+        }
+    }
+    outMix.resize (n);
+    outTrim.resize (n);
+    auto at = [&] (int j, size_t i)
+    {
+        const double bf = std::max (0.0, (double) i / (double) B - 0.5);
+        const size_t b0 = std::min (nb - 1, (size_t) bf), b1 = std::min (nb - 1, b0 + 1);
+        const float f = (float) (bf - (double) b0);
+        return traj[(size_t) j][b0] * (1.0f - f) + traj[(size_t) j][b1] * f;
+    };
+    for (size_t i = 0; i < n; ++i)
+    {
+        outMix[i] = at (kModParamMix, i);
+        outTrim[i] = db2lin (clampf (at (kModParamTrim, i) * 36.0f - 24.0f, -24.0f, 12.0f));
+    }
+}
+} // namespace
+
+void processRack (const Rack& rack, std::vector<float>& buf, double sr, const ModBank* bank)
 {
     if (buf.empty()) return;
-    std::vector<float> wet;
+    std::vector<float> wet, mixv, trimv;
     for (int i = 0; i < rack.count; ++i)
     {
         const FxSlot& s = rack.slots[(size_t) i];
-        if (! s.on || s.mix <= 0.0f) continue;
+        if (! s.on) continue;
+        if (bank != nullptr && ! s.mods.empty())
+        {
+            runModulated (s, *bank, buf, sr, wet, mixv, trimv);
+            for (size_t k = 0; k < buf.size(); ++k)
+            {
+                float y = wet[k] * trimv[k];
+                if (! std::isfinite (y)) y = 0.0f;
+                buf[k] = buf[k] * (1.0f - mixv[k]) + y * mixv[k];
+            }
+            continue;
+        }
+        if (s.mix <= 0.0f) continue;
         wet = buf;
         runEffect (s, wet, sr);
         const float trim = db2lin (clampf (s.trimDb, -24.0f, 12.0f));
@@ -475,7 +657,7 @@ std::vector<float> rackInput (const KickPatch& patch, int layer, int fxIndex, do
         sl.rack = Rack();
         buf = renderSlot (sl, sr);
     }
-    processRack (head, buf, sr);
+    processRack (head, buf, sr, layer < 0 ? nullptr : &patch.slots[(size_t) layer].mod);
     return buf;
 }
 

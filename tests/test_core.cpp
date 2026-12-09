@@ -517,6 +517,98 @@ int main()
         const auto pq = kf::probeEffect (cp, sr, kf::ProbeLevel);
         CHECK (finiteAll (pq.level) && pq.level[15] > pq.level[0], "compressor level curve rises");
     }
+    {   // modulation envelopes
+        kf::ModEnv e;
+        CHECK (std::fabs (e.eval (0.0f) - 1.0f) < 1e-6f && e.eval (300.0f) < 1e-6f && e.eval (5000.0f) < 1e-6f, "default envelope decays");
+        e.loop = true;
+        CHECK (std::fabs (e.eval (310.0f) - e.eval (10.0f)) < 1e-4f, "looping envelope repeats");
+        e.loop = false; e.count = 3; e.n[2] = { 100.0f, 0.5f, 0.0f }; e.sort();
+        CHECK (e.n[1].timeMs == 100.0f && e.n[2].timeMs == 300.0f, "envelope nodes sort by time");
+
+        auto base = kf::makeStylePatch (1, 4);
+        auto layer = base.slots[0];
+        layer.rack = kf::Rack();
+        const auto plain = kf::renderSlot (layer, sr);
+        auto m0 = layer;
+        kf::modAssign (m0.mod.synth, 0, kf::SynPitch, 0.0f);
+        CHECK (kf::renderSlot (m0, sr) == plain, "synth modulation with amount 0 changes nothing");
+        for (int t = 0; t < kf::SynCount; ++t)
+        {
+            auto m1 = layer;
+            kf::modAssign (m1.mod.synth, 0, t, 0.6f);
+            const auto r1 = kf::renderSlot (m1, sr);
+            double diff = 0.0;
+            for (size_t i = 0; i < std::min (r1.size(), plain.size()); ++i) diff += std::fabs (r1[i] - plain[i]);
+            CHECK (finiteAll (r1) && r1.size() == plain.size(), "synth target %d renders finite", t);
+            CHECK (diff > 1.0 || t == kf::SynLevel || t == kf::SynNoise || t == kf::SynColor || t == kf::SynHarmonic, "synth target %d changes the sound", t);
+        }
+
+        // an effect knob that moves: flat envelope = shifted knob, decaying envelope = start differs from end
+        auto fl = layer;
+        fl.rack.add (kf::FxType::Filters);
+        fl.rack.slots[0].mode = 1; fl.rack.slots[0].p[0] = 0.5f; fl.rack.slots[0].p[1] = 0.3f; fl.rack.slots[0].p[2] = 0.0f;
+        auto shifted = fl;
+        shifted.rack.slots[0].p[0] = 0.7f;
+        auto flat = fl;
+        flat.mod.env[2].count = 2; flat.mod.env[2].n[0] = { 0.0f, 1.0f, 0.0f }; flat.mod.env[2].n[1] = { 400.0f, 1.0f, 0.0f };
+        kf::modAssign (flat.rack.slots[0].mods, 2, 0, 0.2f);
+        const auto a1 = kf::renderSlot (flat, sr), a2 = kf::renderSlot (shifted, sr);
+        double dd = 0.0, ee = 0.0;
+        for (size_t i = 0; i < std::min (a1.size(), a2.size()); ++i) { dd += std::fabs (a1[i] - a2[i]); ee += std::fabs (a2[i]); }
+        CHECK (a1.size() == a2.size() && dd < 0.01 * ee, "flat envelope on a knob equals the shifted knob (%.5f)", dd / std::max (ee, 1e-9));
+        auto sweep = fl;
+        kf::modAssign (sweep.rack.slots[0].mods, 0, 0, -0.45f);          // env 0 decays 1 -> 0, so the cutoff opens over time
+        const auto sw = kf::renderSlot (sweep, sr), nm = kf::renderSlot (fl, sr);
+        double d0 = 0.0, d1 = 0.0;
+        const size_t q = nm.size() / 8;
+        for (size_t i = 0; i < q; ++i) d0 += std::fabs (sw[i] - nm[i]);
+        for (size_t i = nm.size() - q; i < nm.size(); ++i) d1 += std::fabs (sw[i] - nm[i]);
+        CHECK (finiteAll (sw) && d0 > 0.5 && d0 > d1 * 4.0, "cutoff envelope acts early and fades out (%.2f / %.2f)", d0, d1);
+        auto mx = fl;
+        mx.rack.slots[0].mix = 1.0f;
+        kf::modAssign (mx.rack.slots[0].mods, 5, kf::kModParamMix, -1.0f);
+        mx.mod.env[5].n[0] = { 0.0f, 1.0f, 0.0f }; mx.mod.env[5].n[1] = { 400.0f, 1.0f, 0.0f };
+        auto dry = layer;
+        const auto am = kf::renderSlot (mx, sr), ad = kf::renderSlot (dry, sr);
+        double dm = 0.0, em = 0.0;
+        for (size_t i = 0; i < std::min (am.size(), ad.size()); ++i) { dm += std::fabs (am[i] - ad[i]); em += std::fabs (ad[i]); }
+        CHECK (dm < 0.01 * em, "mix pulled to 0 by an envelope is the dry layer (%.5f)", dm / std::max (em, 1e-9));
+
+        // every kind of effect with every envelope on all its knobs stays finite
+        int bad = 0;
+        for (int t = 0; t < (int) kf::FxType::Count; ++t)
+        {
+            auto ly = layer;
+            ly.rack.add ((kf::FxType) t);
+            auto& sl = ly.rack.slots[0];
+            const int np = kf::fxTypeInfo ((kf::FxType) t).numParams;
+            for (int k = 0; k < np; ++k) kf::modAssign (sl.mods, k % kf::kModEnvs, k, 0.5f - 0.3f * (float) (k % 2));
+            ly.mod.env[1].loop = true; ly.mod.env[1].n[1].timeMs = 40.0f;
+            if (! finiteAll (kf::renderSlot (ly, sr))) ++bad;
+        }
+        CHECK (bad == 0, "modulated effects stay finite (%d bad)", bad);
+
+        // saving and loading
+        auto pt = base;
+        auto& L = pt.slots[0];
+        L.rack = kf::Rack(); L.rack.add (kf::FxType::Filters); L.rack.add (kf::FxType::Reverb);
+        L.rack.slots[0].mode = 36;
+        kf::modAssign (L.rack.slots[0].mods, 3, 0, -0.4f);
+        kf::modAssign (L.rack.slots[1].mods, 7, kf::kModParamMix, 0.25f);
+        kf::modAssign (L.mod.synth, 4, kf::SynDrive, 0.7f);
+        L.mod.env[3].count = 4; L.mod.env[3].n[2] = { 150.0f, 0.4f, 0.3f }; L.mod.env[3].n[3] = { 500.0f, 0.1f, -0.5f }; L.mod.env[3].loop = true;
+        kf::KickPatch back;
+        CHECK (kf::deserializePatch (kf::serializePatch (pt), back), "modulation patch loads");
+        const auto& B = back.slots[0];
+        CHECK (B.rack.slots[0].mode == 36, "filter model above 11 survives a save");
+        CHECK (B.rack.slots[0].mods.size() == 1 && B.rack.slots[0].mods[0].src == 3 && std::fabs (B.rack.slots[0].mods[0].amount + 0.4f) < 1e-4f, "fx assignment round trip");
+        CHECK (B.rack.slots[1].mods.size() == 1 && B.rack.slots[1].mods[0].param == kf::kModParamMix, "mix assignment round trip");
+        CHECK (B.mod.synth.size() == 1 && B.mod.synth[0].param == kf::SynDrive && B.mod.synth[0].src == 4, "synth assignment round trip");
+        CHECK (B.mod.env[3].count == 4 && B.mod.env[3].loop && std::fabs (B.mod.env[3].n[2].level - 0.4f) < 1e-4f && B.mod.env[0].isDefault(), "envelope round trip");
+        CHECK (kf::renderSlot (B, sr) == kf::renderSlot (L, sr), "a loaded modulation patch renders the same");
+        kf::KickPatch old;
+        CHECK (kf::deserializePatch (kf::serializePatch (base), old) && old.slots[0].mod.synth.empty() && old.slots[0].mod.env[0].isDefault(), "patches without modulation load unchanged");
+    }
     {   // Filters: all 46 models render finite, are levelled and differ; the response display follows the cutoff
         const auto base4 = kf::makeStylePatch (1, 4);
         const auto layer4 = kf::renderSlot (base4.slots[0], sr);

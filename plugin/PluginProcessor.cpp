@@ -260,7 +260,7 @@ bool CetanuProcessor::saveUserSynthSound (const juce::String& name, int slot)
     tmp.slots[0] = patch.slots[(size_t) slot];
     tmp.slots[0].active = true;
     tmp.slots[0].isSample = false; tmp.slots[0].sample.reset(); tmp.slots[0].sampleName.clear();
-    tmp.slots[0].rack = kf::Rack(); tmp.slots[0].ampMseg = kf::Mseg(); tmp.slots[0].pitchMseg = kf::Mseg();
+    tmp.slots[0].rack = kf::Rack(); tmp.slots[0].ampMseg = kf::Mseg(); tmp.slots[0].pitchMseg = kf::Mseg(); tmp.slots[0].mod = kf::ModBank();
     return getSynthFolder().getChildFile (safe + ".njosynth").replaceWithText (juce::String (kf::serializePatch (tmp)));
 }
 

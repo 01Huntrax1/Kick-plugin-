@@ -512,7 +512,7 @@ void RackPanel::computeSignals()
     one.slots[0] = *x;
     one.slots[0].on = true;
     one.count = 1;
-    kf::processRack (one, ctx.out, ctx.sr);
+    kf::processRack (one, ctx.out, ctx.sr, layer >= 0 ? &proc.getPatch().slots[(size_t) layer].mod : nullptr);
 }
 
 void RackPanel::timerCallback()
