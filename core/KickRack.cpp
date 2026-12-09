@@ -322,7 +322,7 @@ void processRack (const Rack& rack, std::vector<float>& buf, double sr)
     {
         const FxSlot& s = rack.slots[(size_t) i];
         if (! s.on || s.mix <= 0.0f) continue;
-        std::printf ("TRACE run type %d mode %d n=%zu\n", (int) s.type, s.mode, buf.size())); std::fflush (stdout);
+        std::printf ("TRACE run type %d mode %d n=%zu\n", (int) s.type, s.mode, buf.size()); std::fflush (stdout);
         wet = buf;
         runEffect (s, wet, sr);
         const float trim = db2lin (clampf (s.trimDb, -24.0f, 12.0f));
