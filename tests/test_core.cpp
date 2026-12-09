@@ -282,6 +282,7 @@ int main()
             for (int m = 0; m < modes; ++m)
                 for (float pv : { 0.0f, 0.5f, 1.0f })
                 {
+                    std::fprintf (stderr, "fx %s mode %d p=%.1f\n", info.name, m, pv); std::fflush (stderr);   // progress, so a crash shows where
                     kf::SlotParams s = base.slots[0];
                     kf::FxSlot fx = kf::makeFxSlot ((kf::FxType) t);
                     fx.mode = m;
