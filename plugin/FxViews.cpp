@@ -191,7 +191,7 @@ void EqPanel::refresh()
     const auto* x = c.slot();
     if (! x) return;
     const juce::ScopedValueSetter<bool> guard (updating, true);
-    spec = c.in.empty() ? std::vector<float>() : kf::fxextra::spectrumDb (c.in, c.sr, 160);
+    curve = kf::fxextra::eqResponseCurve (x->data, 240, c.sr);
     const int type = (int) std::lround (get (sel, 1));
     for (int i = 0; i < 6; ++i) typeBtn[i].setToggleState (i == type, juce::dontSendNotification);
     const int slope = (int) std::lround (get (sel, 5));
@@ -205,6 +205,12 @@ void EqPanel::refresh()
     gain.setEnabled (! flatGain);
     gl.setAlpha (flatGain ? 0.4f : 1.0f);
     for (auto* s : { &freq, &gain, &q }) s->updateText();
+    repaint();
+}
+
+void EqPanel::signalsChanged()
+{
+    spec = c.in.empty() ? std::vector<float>() : kf::fxextra::spectrumDb (c.in, c.sr, 160);
     repaint();
 }
 
@@ -244,23 +250,21 @@ void EqPanel::paint (juce::Graphics& g)
     }
     paintSpectrum (g, spec, graph, theme::dim, 0.25f);
 
-    juce::Path curve;
-    const int N = std::max (2, graph.getWidth() / 2);
-    for (int i = 0; i < N; ++i)
+    juce::Path curvePath;
+    for (size_t i = 0; i < curve.size(); ++i)
     {
-        const float x = (float) graph.getX() + (float) graph.getWidth() * (float) i / (float) (N - 1);
-        const float db = juce::jlimit (-24.0f, 24.0f, kf::fxextra::eqResponseDb (c.slot()->data, hzOf (x), c.sr));
-        const float y = yOf (db);
-        if (i == 0) curve.startNewSubPath (x, y); else curve.lineTo (x, y);
+        const float x = (float) graph.getX() + (float) graph.getWidth() * (float) i / (float) (curve.size() - 1);
+        const float y = yOf (juce::jlimit (-24.0f, 24.0f, curve[i]));
+        if (i == 0) curvePath.startNewSubPath (x, y); else curvePath.lineTo (x, y);
     }
-    juce::Path fill (curve);
+    juce::Path fill (curvePath);
     fill.lineTo ((float) graph.getRight(), yOf (0.0f));
     fill.lineTo ((float) graph.getX(), yOf (0.0f));
     fill.closeSubPath();
     g.setColour (theme::red.withAlpha (0.18f));
     g.fillPath (fill);
     g.setColour (theme::red);
-    g.strokePath (curve, juce::PathStrokeType (1.8f));
+    g.strokePath (curvePath, juce::PathStrokeType (1.8f));
 
     for (int b = 0; b < kf::fxextra::kEqBands; ++b)
     {
@@ -382,9 +386,6 @@ void MultibandPanel::refresh()
     const auto* x = c.slot();
     if (! x) return;
     const juce::ScopedValueSetter<bool> guard (updating, true);
-    specIn = c.in.empty() ? std::vector<float>() : kf::fxextra::spectrumDb (c.in, c.sr, 160);
-    specOut = c.out.empty() ? std::vector<float>() : kf::fxextra::spectrumDb (c.out, c.sr, 160);
-    // both spectra share the scale of the input so the change is visible
     for (int i = 0; i < 9; ++i)
     {
         const float def = i < 3 ? 0.0f : 1.0f;
@@ -392,6 +393,13 @@ void MultibandPanel::refresh()
         knobs[(size_t) i].s.updateText();
     }
     linear.setToggleState (dataAt (x, 9, 0.0f) > 0.5f, juce::dontSendNotification);
+    repaint();
+}
+
+void MultibandPanel::signalsChanged()
+{
+    specIn = c.in.empty() ? std::vector<float>() : kf::fxextra::spectrumDb (c.in, c.sr, 160);
+    specOut = c.out.empty() ? std::vector<float>() : kf::fxextra::spectrumDb (c.out, c.sr, 160);
     repaint();
 }
 

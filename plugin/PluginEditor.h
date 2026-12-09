@@ -190,7 +190,7 @@ private:
 };
 
 // FX page for one layer: the list of its effects (like the njohrr rack) and the page of the selected effect
-class RackPanel : public juce::Component
+class RackPanel : public juce::Component, private juce::Timer
 {
 public:
     explicit RackPanel (CetanuProcessor&);
@@ -212,6 +212,7 @@ private:
     void edit (std::function<void (kf::Rack&)> fn, bool undoable = true);
     juce::Component* customPage (int type);          // the graphical page of an effect, nullptr for the plain knob pages
     void computeSignals();                           // what enters / leaves the selected effect, for the graphs
+    void timerCallback() override;                   // recomputes the graph signals at most ~20 times a second while you drag
 
     CetanuProcessor& proc;
     kfui::FxContext ctx;
@@ -221,6 +222,7 @@ private:
     std::unique_ptr<kfui::GraphPanel> filtersPanel, transientPanel, finisherPanel;
     int layer = 0, sel = 0;
     int shownType = -1;
+    int lastSignalType = -1, lastSignalSel = -1, lastSignalLayer = -2;
     bool updating = false;
     juce::Rectangle<int> listCard, pageCard;
     juce::TextButton addBtn { "+ ADD FX" }, diceBtn { "RANDOMIZE FX" }, clearBtn { "CLEAR" };

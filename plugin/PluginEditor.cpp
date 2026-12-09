@@ -510,6 +510,20 @@ void RackPanel::computeSignals()
     kf::processRack (one, ctx.out, ctx.sr);
 }
 
+void RackPanel::timerCallback()
+{
+    stopTimer();
+    const auto* x = ctx.slot();
+    if (! x) return;
+    computeSignals();
+    if (auto* pg = customPage ((int) x->type))
+    {
+        if (pg == eqPanel.get()) eqPanel->signalsChanged();
+        else if (pg == mbPanel.get()) mbPanel->signalsChanged();
+        else pg->repaint();
+    }
+}
+
 void RackPanel::refresh()
 {
     const juce::ScopedValueSetter<bool> guard (updating, true);
@@ -534,12 +548,23 @@ void RackPanel::refresh()
     }
     if (have)
     {
-        computeSignals();
+        // the signals (a render of the kick up to this effect) are the expensive part: compute them straight away when the
+        // page changes, otherwise at most every 50 ms
+        const bool pageChanged = type != lastSignalType || sel != lastSignalSel || layer != lastSignalLayer;
+        lastSignalType = type; lastSignalSel = sel; lastSignalLayer = layer;
+        if (pageChanged) { stopTimer(); computeSignals(); }
         for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get() })
             c->setVisible (c == customPage (type));
+        if (pageChanged)
+        {
+            if (type == (int) kf::FxType::Equalizer) eqPanel->signalsChanged();
+            else if (type == (int) kf::FxType::Multiband) mbPanel->signalsChanged();
+            else if (type == (int) kf::FxType::CurveShaper) shaperPanel->rebuildShapes();
+        }
+        else if (customPage (type) != nullptr && ! isTimerRunning()) startTimer (50);
         if (type == (int) kf::FxType::Equalizer) eqPanel->refresh();
         else if (type == (int) kf::FxType::Multiband) mbPanel->refresh();
-        else if (type == (int) kf::FxType::CurveShaper) { shaperPanel->rebuildShapes(); shaperPanel->refresh(); }
+        else if (type == (int) kf::FxType::CurveShaper) shaperPanel->refresh();
         else if (type == (int) kf::FxType::Filters) filtersPanel->refresh();
         else if (type == (int) kf::FxType::TransientShaper) transientPanel->refresh();
         else if (type == (int) kf::FxType::Finisher) finisherPanel->refresh();

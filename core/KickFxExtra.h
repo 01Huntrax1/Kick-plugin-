@@ -21,6 +21,7 @@ constexpr int kMbData = 10;                     // Multiband: gain L/M/H (dB), u
 const FxTypeInfo& info (FxType t);
 
 float eqResponseDb (const std::vector<float>& data, float hz, double sampleRate);                 // magnitude of all enabled bands
+std::vector<float> eqResponseCurve (const std::vector<float>& data, int points, double sampleRate);    // log spaced 20 Hz .. 20 kHz, sections built once
 std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sampleRate);            // log spaced 20 Hz .. 20 kHz
 std::vector<float> spectrumDb (const std::vector<float>& buf, double sampleRate, int points);     // log spaced 20 Hz .. 20 kHz, 0 dB = loudest
 void curvePreset (int index, std::vector<float>& table);                                           // 64 points

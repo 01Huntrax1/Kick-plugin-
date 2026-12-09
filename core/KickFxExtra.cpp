@@ -1525,6 +1525,24 @@ float eqResponseDb (const std::vector<float>& data, float hz, double sr)
     return (float) (20.0 * std::log10 (std::max (m, 1e-6)));
 }
 
+std::vector<float> eqResponseCurve (const std::vector<float>& data, int points, double sr)
+{
+    const auto d = eqData (data);
+    std::vector<Sec> secs;
+    for (int i = 0; i < kEqBands; ++i)
+        if (d[(size_t) (i * kEqStride)] > 0.5f) bandSections (&d[(size_t) (i * kEqStride)], sr, secs);
+    std::vector<float> out ((size_t) std::max (points, 2));
+    for (size_t i = 0; i < out.size(); ++i)
+    {
+        const double f = 20.0 * std::pow (1000.0, (double) i / (double) (out.size() - 1));
+        const double w = 2.0 * kPi * std::min (f, sr * 0.49) / sr;
+        double m = 1.0;
+        for (auto& sc : secs) m *= sc.mag (w);
+        out[i] = (float) (20.0 * std::log10 (std::max (m, 1e-6)));
+    }
+    return out;
+}
+
 std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sr)
 {
     std::vector<float> out ((size_t) std::max (points, 2));

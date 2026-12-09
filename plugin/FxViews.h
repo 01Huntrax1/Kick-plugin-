@@ -27,7 +27,8 @@ class EqPanel : public juce::Component
 {
 public:
     explicit EqPanel (FxContext&);
-    void refresh();
+    void refresh();            // cheap: controls and response curve
+    void signalsChanged();     // the in / out signal changed: recompute the spectrum
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -49,7 +50,7 @@ private:
     FxContext& c;
     int sel = 0, drag = -1;
     bool updating = false;
-    std::vector<float> spec;
+    std::vector<float> spec, curve;
     juce::Rectangle<int> graph;
     juce::TextButton typeBtn[6], slopeBtn[5];
     juce::Slider freq, gain, q;
@@ -62,6 +63,7 @@ class MultibandPanel : public juce::Component
 public:
     explicit MultibandPanel (FxContext&);
     void refresh();
+    void signalsChanged();
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -89,6 +91,7 @@ class ShaperPanel : public juce::Component
 public:
     explicit ShaperPanel (FxContext&);
     void refresh();
+    void signalsChanged() { repaint(); }
     void rebuildShapes();
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -120,6 +123,7 @@ public:
     void setKind (Kind k) { kind = k; refresh(); }
     Kind getKind() const { return kind; }
     void refresh();
+    void signalsChanged() { repaint(); }
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent& e) override { if (kind == Filters) { c.checkpoint(); mouseDrag (e); } }
