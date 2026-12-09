@@ -35,6 +35,10 @@ constexpr int kMbData = 10;                     // Multiband: gain L/M/H (dB), u
 
 const FxTypeInfo& info (FxType t);
 
+// Filters: 46 filter models (after the synth filters of njohrr, GPLv3), the mode is the model
+constexpr int kFilterModes = 46;
+const char* filterGroupAt (int mode);          // heading of the group that starts at this mode, nullptr otherwise
+void filtersUpgrade (FxSlot& s);               // Filters of the first version (6 modes with a slope knob) -> the 46 models
 float eqResponseDb (const FxSlot& s, float hz, double sampleRate);                                      // magnitude of all enabled bands
 std::vector<float> eqResponseCurve (const FxSlot& s, int points, double sampleRate, int onlyBand = -1);   // log spaced 20 Hz .. 20 kHz, in dB
 std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sampleRate);            // log spaced 20 Hz .. 20 kHz

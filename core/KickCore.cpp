@@ -1290,6 +1290,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 static const float slope[5] = { 1.0f / 3.0f, 1.0f, 1.0f / 3.0f, 0.0f, 0.0f };
                 const int m = std::min (std::max (old.mode, 0), 4);
                 x.mode = mode[m]; x.p[5] = slope[m];
+                x.data = { 0.0f };
             }
             else if (old.type == FxType::Eq)
             {
@@ -1319,6 +1320,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 x.p[1] = old.p[1]; x.p[2] = 0.0f;
                 x.data = { old.mode == 1 ? 1.0f : 0.0f };
             }
+            fxextra::filtersUpgrade (x);
         }
     };
     for (auto& sl : r.slots) migrate (sl.rack);

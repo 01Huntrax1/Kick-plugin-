@@ -541,7 +541,12 @@ void RackPanel::refresh()
         if (have)
         {
             const auto& info = kf::fxTypeInfo (r.slots[(size_t) sel].type);
-            for (int i = 0; i < info.numModes; ++i) modeBox.addItem (info.modeNames[i], i + 1);
+            const bool filters = r.slots[(size_t) sel].type == kf::FxType::Filters;
+            for (int i = 0; i < info.numModes; ++i)
+            {
+                if (filters) if (auto* gname = kf::fxextra::filterGroupAt (i)) modeBox.addSectionHeading (gname);
+                modeBox.addItem (info.modeNames[i], i + 1);
+            }
             for (int i = 0; i < kf::kFxParams; ++i) knobs[(size_t) i].l.setText (info.paramNames[i], juce::dontSendNotification);
         }
         resized();

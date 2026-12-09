@@ -79,7 +79,7 @@ struct FxTypeInfo
     int numParams;
     const char* paramNames[kFxParams];
     int numModes;
-    const char* modeNames[12];
+    const char* modeNames[48];
 };
 const FxTypeInfo& fxTypeInfo (FxType t);
 std::string fxParamText (FxType t, int mode, int param, float normalised);   // e.g. "12.0 dB"

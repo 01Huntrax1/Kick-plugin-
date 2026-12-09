@@ -31,7 +31,7 @@ struct XType
     int n;
     PS p[kFxParams];
     int nm;
-    const char* modes[12];
+    const char* modes[48];
     float mix;
 };
 
@@ -112,10 +112,13 @@ const XType kX[kCount] =
     { "Equalizer", "Filter / EQ", 4,
       { { "OUT", 'd', -18, 18, "dB", 0.5f }, { "GAIN", 'f', 2, 0, "", 0.5f }, { "FREQ", 'l', -1, 1, "oct", 0.5f }, { "Q", 'm', 0.25f, 4, "", 0.5f }, {}, {} },
       0, {}, 1.0f },
-    { "Filters", "Filter / EQ", 6,
-      { { "CUTOFF", 'h', 20, 20000, "", 0.55f }, { "RESO", 'p', 0, 0, "", 0.3f }, { "DRIVE", 'p', 0, 0, "", 0.2f },
-        { "SWEEP", 'l', -4, 4, "oct", 0.5f }, { "SWEEP TIME", 'm', 5, 500, "", 0.4f }, { "SLOPE", 'p', 0, 0, "", 0.34f } },
-      6, { "Phaser", "Comb", "Notch", "LP", "HP", "Band" }, 1.0f },
+    { "Filters", "Filter / EQ", 5,
+      { { "CUTOFF", 'h', 20, 20000, "", 0.55f }, { "RESO", 'p', 0, 0, "", 0.3f }, { "DRIVE", 'p', 0, 0, "", 0.0f },
+        { "SWEEP", 'l', -4, 4, "oct", 0.5f }, { "SWEEP TIME", 'm', 5, 500, "", 0.4f }, {} },
+      46, { "LP24", "LP12", "HP12", "BP12", "LP6", "LP18", "HP6", "HP18", "HP24", "BP24", "Notch12", "Notch24", "Peak", "LowShelf", "HighShelf", "Allpass",
+            "Ladder", "Diode", "Acid", "Dirty LP", "Comb+", "Comb-", "Phaser", "Vowel", "MG Low 6", "MG Low 12", "MG Low 18", "MG Low 24", "Flange+", "Flange-",
+            "Korg35 LP", "Korg35 HP", "Scream", "Polivoks LP", "Polivoks BP", "Polivoks HP", "OTA LP24 (Jupiter)", "CEM LP24 (Prophet)", "SSM LP24",
+            "SEM LP", "SEM BP", "SEM Notch", "SEM HP", "Diode LP (303)", "Steiner LP", "Steiner HP" }, 1.0f },
     { "Transient Shaper", "Dynamics", 3,
       { { "ATTACK", 'p', 0, 0, "", 0.4f }, { "DUCK", 'p', 0, 0, "", 0.0f }, { "SPEED", 'p', 0, 0, "", 0.5f }, {}, {}, {} },
       0, {}, 1.0f },
@@ -1413,110 +1416,249 @@ void fxEqualizer (const FxSlot& s, const Param& P, std::vector<float>& b, double
     if (og != 1.0f) for (auto& v : b) v *= og;
 }
 
-// ---- filters
-struct TptOne
+// ---- filters: the 46 models of njohrr's filter effect (modes 0..29 are the synth filters, 30..45 the analog models), one mono channel
+inline float sclip (float x) { return x / (1.0f + std::fabs (x)); }
+
+struct FilterCore
 {
-    float z = 0.0f;
-    float lp (float x, float g) { const float G = g / (1.0f + g); const float v = (x - z) * G; const float y = v + z; z = y + v; return y; }
+    float F[16] = {};
+    std::vector<float> line = std::vector<float> (2048, 0.0f);
+    int w = 0;
+    double ph = 0.0;
+    double sr = 44100.0;
+    float scream = 0.0f;
+
+    float onePole (int i, float x, float g)
+    {
+        const float gg = g / (1.0f + g), v = (x - F[i]) * gg, lp = v + F[i];
+        F[i] = lp + v;
+        return lp;
+    }
+    float svf (int i, float x, float g, float k, int mode)      // 0 LP, 1 BP, 2 HP, 3 notch, 4 allpass
+    {
+        const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+        const float v3 = x - F[i + 1], v1 = a1 * F[i] + a2 * v3, v2 = F[i + 1] + a2 * F[i] + a3 * v3;
+        F[i] = 2.0f * v1 - F[i]; F[i + 1] = 2.0f * v2 - F[i + 1];
+        if (mode == 1) return v1 * k;
+        if (mode == 2) return x - k * v1 - v2;
+        if (mode == 3) return x - k * v1;
+        if (mode == 4) return x - 2.0f * k * v1;
+        return v2;
+    }
+    float satSvf (int i, float x, float g, float kr, float sat, int mode)      // Korg35: the damping grows with the band level
+    {
+        const float a = std::fabs (F[i]) * sat;
+        const float k = 2.0f - kr + kr * (1.0f - 1.0f / std::sqrt (1.0f + a * a));
+        const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+        const float v3 = x - F[i + 1], v1 = a1 * F[i] + a2 * v3, v2 = F[i + 1] + a2 * F[i] + a3 * v3;
+        F[i] = 2.0f * v1 - F[i]; F[i + 1] = 2.0f * v2 - F[i + 1];
+        if (mode == 1) return x - k * v1 - v2;
+        if (mode == 2) return v1;
+        return v2;
+    }
+    static float ota (float d) { return sclip (d * 0.5f) * 2.0f; }
+    float otaPole (int i, float x, float g)
+    {
+        const float gg = g / (1.0f + g), v = ota (x - F[i]) * gg, lp = v + F[i];
+        F[i] = lp + v;
+        return lp;
+    }
+    float limSvf (int i, float x, float g, float k, float lim, float asym, int mode)   // integrators are limited (Polivoks, SEM, Steiner-Parker)
+    {
+        const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+        const float v3 = x - F[i + 1], v1 = a1 * F[i] + a2 * v3, v2 = F[i + 1] + a2 * F[i] + a3 * v3;
+        float n1 = 2.0f * v1 - F[i], n2 = 2.0f * v2 - F[i + 1];
+        n1 = sclip (n1 / lim + asym * n1 * n1 / (lim * lim)) * lim;
+        n2 = sclip (n2 / (lim * 1.6f)) * lim * 1.6f;
+        F[i] = n1; F[i + 1] = n2;
+        if (mode == 1) return v1 * k;
+        if (mode == 2) return x - k * v1 - v2;
+        if (mode == 3) return x - k * v1;
+        return v2;
+    }
+    static float vowel (int v, int f)
+    {
+        static const float t[5][3] = { { 800, 1150, 2900 }, { 400, 1600, 2700 }, { 350, 1700, 2700 }, { 450, 800, 2830 }, { 325, 700, 2530 } };
+        return t[std::min (std::max (v, 0), 4)][f];
+    }
+    float combRead (float dly)
+    {
+        const int di = (int) dly;
+        const float fr = dly - (float) di;
+        return line[(size_t) ((w - di) & 2047)] * (1.0f - fr) + line[(size_t) ((w - di - 1) & 2047)] * fr;
+    }
+
+    // one sample: g = tan(pi fc / sr), k = 2 - 1.96 res
+    float process (float x, float g, float k, float res, float fc, int ft)
+    {
+        const float srf = (float) sr;
+        switch (ft)
+        {
+            case 0:  return svf (2, svf (0, x, g, k, 0), g, 1.2f, 0);
+            case 1:  return svf (0, x, g, k, 0);
+            case 2:  return svf (0, x, g, k, 2);
+            case 3:  return svf (0, x, g, k, 1);
+            case 4:  return onePole (0, x, g);
+            case 5:  return svf (2, onePole (0, x, g), g, k, 0);
+            case 6:  return x - onePole (0, x, g);
+            case 7:  return svf (2, x - onePole (0, x, g), g, k, 2);
+            case 8:  return svf (2, svf (0, x, g, k, 2), g, 1.2f, 2);
+            case 9:  return svf (2, svf (0, x, g, k, 1), g, k, 1);
+            case 10: return svf (0, x, g, k, 3);
+            case 11: return svf (2, svf (0, x, g, k, 3), g, k, 3);
+            case 12: return x + res * 4.0f * svf (0, x, g, 0.6f, 1);
+            case 13: return x + res * 3.0f * svf (0, x, g, 1.4f, 0);
+            case 14: return x + res * 3.0f * svf (0, x, g, 1.4f, 2);
+            case 15: return svf (0, x, g, k, 4);
+            case 16: case 17: case 18:
+            {
+                float kr = res * 3.9f;
+                if (ft == 17) kr = res * 3.2f;
+                if (ft == 18) kr = res * 3.6f;
+                const float u = sclip (x - kr * F[4]);
+                const float y1 = onePole (0, u, g), y2 = onePole (1, y1, g), y3 = onePole (2, y2, g);
+                if (ft == 18) { F[4] = y3; return y3 * (1.0f + res); }
+                const float y4 = onePole (3, y3, g);
+                F[4] = y4;
+                if (ft == 17) return (y3 + y4) * 0.5f;
+                return y4 * (1.0f + 0.4f * kr);
+            }
+            case 19: { const float t = svf (0, sclip (x * 2.0f), g, k, 0); return svf (2, sclip (t * 1.5f), g, 1.2f, 0) * 1.3f; }
+            case 20: case 21:
+            {
+                const float d = combRead (std::min (std::max (srf / std::max (fc, 20.0f), 2.0f), 2040.0f));
+                float fb = res * 0.97f;
+                if (ft == 21) fb = -fb;
+                const float yc = x + fb * d;
+                line[(size_t) w] = yc;
+                return yc * 0.7f;
+            }
+            case 22:
+            {
+                float a = x + res * 0.85f * F[8];
+                for (int n = 0; n < 4; ++n) a = 2.0f * onePole (n, a, g) - a;
+                F[8] = a;
+                return 0.5f * (x + a);
+            }
+            case 23:
+            {
+                const float p = clampf (std::log (std::max (fc, 100.0f) / 100.0f) / std::log (30.0f), 0.0f, 1.0f) * 4.0f;
+                const int v0 = std::min (std::max ((int) p, 0), 3);
+                const float vf = p - (float) v0;
+                const float kq = 2.0f - 1.96f * clampf (0.5f + res * 0.45f, 0.0f, 0.98f);
+                float acc = 0.0f;
+                const float amp[3] = { 1.0f, 0.7f, 0.5f };
+                for (int f = 0; f < 3; ++f)
+                {
+                    const float hz = vowel (v0, f) * (1.0f - vf) + vowel (v0 + 1, f) * vf;
+                    acc += svf (f * 2, x, (float) std::tan (kPi * (double) hz / sr), kq, 1) * amp[f];
+                }
+                return acc * 1.4f;
+            }
+            case 24: case 25: case 26: case 27:
+            {
+                const float kr = res * 3.9f;
+                const float u = sclip (x * 1.2f - kr * F[4]);
+                const float y1 = onePole (0, u, g), y2 = onePole (1, y1, g), y3 = onePole (2, y2, g), y4 = onePole (3, y3, g);
+                F[4] = y4;
+                const float mk = 1.1f * (1.0f + 0.4f * kr);
+                return (ft == 24 ? y1 : (ft == 25 ? y2 : (ft == 26 ? y3 : y4))) * mk;
+            }
+            case 28: case 29:
+            {
+                const float sweep = 1.0f + 0.5f * (float) std::sin (ph * 2.0 * kPi);
+                const float d = combRead (std::min (std::max (srf / std::max (fc, 20.0f) * sweep, 2.0f), 2040.0f));
+                float fb = res * 0.95f;
+                if (ft == 29) fb = -fb;
+                const float yc = x + fb * d;
+                line[(size_t) w] = yc;
+                return yc * 0.7f;
+            }
+            case 30: case 31: return satSvf (0, x, g, res * 1.96f, 1.4f, ft == 31 ? 1 : 0);
+            case 32:
+            {
+                const float sc = scream, yp = F[4];
+                const float fb = sclip (yp * 2.0f + 0.25f * yp * yp);
+                const float u = sclip (x * (1.0f + 0.6f * sc) - sc * 3.0f * fb);
+                const float y1 = satSvf (0, u, g, res * 1.5f, 1.4f, 0);
+                const float y2 = svf (2, y1, g, 1.2f, 0);
+                F[4] = y2;
+                return y2 * (1.0f + 0.3f * sc);
+            }
+            case 33: case 34: case 35:
+            {
+                const float xi = x * 1.3f + 0.04f * x * x;
+                const float kp = std::max (0.03f, 2.0f - 1.97f * res);
+                return limSvf (0, xi, g, kp, 0.9f, 0.18f, ft == 33 ? 0 : (ft == 34 ? 1 : 2)) * 1.25f;
+            }
+            case 36: case 37: case 38:
+            {
+                const float y4p = F[4], y3p = F[5];
+                const float kr = res * (ft == 37 ? 4.2f : 4.0f);
+                float fbv = y4p;
+                if (ft == 37) fbv = y4p + 0.15f * (y3p - y4p);
+                if (ft == 38) fbv = y4p - onePole (8, y4p, g * 0.15f);
+                const float u = ota (x * (ft == 37 ? 1.1f : 1.0f) - kr * fbv);
+                const float y1 = otaPole (0, u, g), y2 = otaPole (1, y1, g), y3 = otaPole (2, y2, g), y4 = otaPole (3, y3, g);
+                F[4] = y4; F[5] = y3;
+                if (ft == 37) return y4 * (1.0f + 0.5f * kr);
+                if (ft == 38) return y4 * (1.0f + 0.15f * kr);
+                return y4 * (1.0f + 0.3f * kr);
+            }
+            case 39: case 40: case 41: case 42:
+                return limSvf (0, x, g, 2.0f - 1.8f * res, 3.0f, 0.0f, ft == 39 ? 0 : (ft == 40 ? 1 : (ft == 41 ? 3 : 2)));
+            case 43:
+            {
+                const float kr = res * 3.4f;
+                const float y1p = F[4], y2p = F[5], y3p = F[6], y4p = F[7];
+                const float xi = x * 1.3f - kr * y4p;
+                const float u = sclip (xi + 0.12f * xi * xi);
+                const float y1 = onePole (0, u + 0.3f * (y2p - y1p), g);
+                const float y2 = onePole (1, y1 + 0.3f * (y3p - y2p), g * 0.9f);
+                const float y3 = onePole (2, y2 + 0.3f * (y4p - y3p), g * 0.8f);
+                const float y4 = onePole (3, y3, g * 0.7f);
+                F[4] = y1; F[5] = y2; F[6] = y3; F[7] = y4;
+                return y4 * (1.0f + 0.35f * kr);
+            }
+            default:
+            {
+                const float kq = std::max (0.04f, 2.0f - 1.96f * res);
+                return limSvf (0, x * 1.1f, g, kq, 1.4f, 0.0f, ft == 44 ? 0 : 2) * 1.1f;
+            }
+        }
+    }
+    void advance() { w = (w + 1) & 2047; ph += 0.3 / sr; if (ph >= 1.0) ph -= 1.0; }
 };
 
 void fxFilters (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
 {
-    const float base = P (0), reso = P (1), driveDb = P (2) * 24.0f, octs = P (3);
+    const float base = P (0), reso = clampf (P (1), 0.0f, 1.0f), drive = clampf (P (2), 0.0f, 1.0f), octs = P (3);
     const float tau = P (4) * 0.001f * (float) sr;
     const float decay = std::exp (-1.0f / std::max (1.0f, tau));
-    const float q = 0.55f + reso * 13.45f, k = 1.0f / q;
-    const int slopeIdx = (int) std::lround (clampf (s.p[5], 0.0f, 1.0f) * 3.0f);    // 0..3
-    const int notches = 1 + (int) std::lround (clampf (s.p[5], 0.0f, 1.0f) * 5.0f); // 1..6
+    const int ft = std::min (std::max (s.mode, 0), kFilterModes - 1);
     const bool inv = dataOr (s, 0, 0.0) > 0.5;
-    const float pre = db2lin (driveDb), post = driveDb > 0.1f ? 1.0f / std::tanh (std::min (pre, 6.0f) * 0.7f + 0.3f) : 1.0f;
+    const float gd = 1.0f + 8.0f * drive, k = 2.0f - 1.96f * reso;
     const bool sweep = std::fabs (octs) > 0.02f;
-    float env = 1.0f, g = 0.0f;
-    struct Stage { float s1 = 0, s2 = 0; };
-    Stage st[4]; TptOne one[13];
-    float fbS = 0.0f, lpz = 0.0f;
-    std::vector<float> line;
-    int w = 0, cap = 0;
-    float delay = 0.0f;
-    if (s.mode == 1)
-    {
-        cap = (int) (sr / 20.0) + 4; line.assign ((size_t) cap, 0.0f);
-        delay = (float) (sr / clampf (base, 20.0f, (float) sr * 0.25f));
-    }
-    auto svf = [&] (Stage& t, float x, float& lp, float& bp, float& hp)
-    {
-        const float a1 = 1.0f / (1.0f + g * (g + k));
-        hp = (x - (g + k) * t.s1 - t.s2) * a1;
-        bp = g * hp + t.s1;
-        t.s1 = g * hp + bp;
-        lp = g * bp + t.s2;
-        t.s2 = g * bp + lp;
-    };
+    FilterCore core;
+    core.sr = sr;
+    core.scream = drive;
+    float env = 1.0f, g = 0.0f, fc = base;
     for (size_t i = 0; i < b.size(); ++i)
     {
         if (sweep || i == 0)
         {
-            const float fc = clampf (base * std::pow (2.0f, octs * env), 15.0f, (float) sr * 0.45f);
-            g = (float) std::tan (kPi * fc / sr);
+            fc = clampf (base * std::pow (2.0f, octs * env), 15.0f, (float) sr * 0.45f);
+            g = (float) std::tan (kPi * (double) fc / sr);
         }
         env *= decay;
         float x = b[i];
-        if (driveDb > 0.1f) x = std::tanh (x * pre) * post;
-        float y = x;
-        switch (s.mode)
-        {
-            case 0:   // phaser: 2 x notches first order all passes, so `notches` notches
-            {
-                float v = x + fbS * reso * 0.9f;
-                for (int n = 0; n < notches * 2; ++n) v = one[n].lp (v, g) * 2.0f - v;
-                fbS = v;
-                y = 0.5f * (x + v);
-                break;
-            }
-            case 1:   // comb
-            {
-                float rp = (float) w - delay;
-                while (rp < 0.0f) rp += (float) cap;
-                const int i0 = (int) rp, i1 = (i0 + 1) % cap;
-                const float fr = rp - (float) i0;
-                const float d = line[(size_t) i0] * (1.0f - fr) + line[(size_t) i1] * fr;
-                lpz = d * 0.8f + lpz * 0.2f;
-                const float fbv = lpz * reso * 0.95f * (inv ? -1.0f : 1.0f);
-                line[(size_t) w] = x + fbv;
-                w = (w + 1) % cap;
-                y = (x + fbv) * (1.0f - reso * 0.6f);
-                break;
-            }
-            case 2:   // notch, slope = number of stages
-                for (int n = 0; n <= slopeIdx; ++n) { float l, bp, h; svf (st[n], y, l, bp, h); y = y - bp * k; }
-                break;
-            case 3:   // low pass, 6 / 12 / 18 / 24 dB
-            {
-                float l, bp, h;
-                if (slopeIdx == 0) y = one[0].lp (y, g);
-                else if (slopeIdx == 1) { svf (st[0], y, l, bp, h); y = l; }
-                else if (slopeIdx == 2) { y = one[0].lp (y, g); svf (st[0], y, l, bp, h); y = l; }
-                else { svf (st[0], y, l, bp, h); y = l; svf (st[1], y, l, bp, h); y = l; }
-                break;
-            }
-            case 4:   // high pass
-            {
-                float l, bp, h;
-                if (slopeIdx == 0) y = y - one[0].lp (y, g);
-                else if (slopeIdx == 1) { svf (st[0], y, l, bp, h); y = h; }
-                else if (slopeIdx == 2) { y = y - one[0].lp (y, g); svf (st[0], y, l, bp, h); y = h; }
-                else { svf (st[0], y, l, bp, h); y = h; svf (st[1], y, l, bp, h); y = h; }
-                break;
-            }
-            default:  // band pass
-                for (int n = 0; n <= slopeIdx; ++n) { float l, bp, h; svf (st[n], y, l, bp, h); y = bp * k; }
-                break;
-        }
-        b[i] = (inv && s.mode != 1) ? -y : y;
+        if (gd > 1.01f && ft != 32) x = sclip (x * gd);
+        const float y = core.process (x, g, k, reso, fc, ft);
+        core.advance();
+        b[i] = inv ? -y : y;
     }
 }
 
-// ---- transient shaper
 void fxTransientShaper (const FxSlot&, const Param& P, std::vector<float>& b, double sr)
 {
     const float speed = 0.4f * std::pow (10.0f, P.n (2));
@@ -1750,36 +1892,58 @@ std::vector<float> eqResponseCurve (const FxSlot& s, int points, double sr, int 
     return out;
 }
 
+const char* filterGroupAt (int mode)
+{
+    static const struct { int at; const char* name; } g[] = { { 0, "Basic" }, { 4, "6 / 18 dB" }, { 8, "24 dB / Notch" }, { 12, "Peak / Shelf / Allpass" }, { 16, "Ladder / Dirty" },
+        { 20, "Comb / Phaser / Vowel" }, { 24, "MG Low" }, { 28, "Flange" }, { 30, "Korg / Scream" }, { 33, "Polivoks" }, { 36, "OTA / CEM / SSM" }, { 39, "Oberheim SEM" }, { 43, "Diode / Steiner-Parker" } };
+    for (auto& e : g) if (e.at == mode) return e.name;
+    return nullptr;
+}
+
+void filtersUpgrade (FxSlot& s)
+{
+    if (s.type != FxType::Filters || s.data.size() != 1) return;
+    const int old = s.mode, slope = (int) std::lround (clampf (s.p[5], 0.0f, 1.0f) * 3.0f);    // old layout: 0 phaser, 1 comb, 2 notch, 3 LP, 4 HP, 5 band; slope 0..3 = 6..24 dB
+    const bool inv = s.data[0] > 0.5f;
+    static const int lp[4] = { 4, 1, 5, 0 }, hp[4] = { 6, 2, 7, 8 };
+    int m = 1;
+    switch (old)
+    {
+        case 0: m = 22; break;
+        case 1: m = inv ? 21 : 20; break;
+        case 2: m = slope >= 2 ? 11 : 10; break;
+        case 3: m = lp[slope]; break;
+        case 4: m = hp[slope]; break;
+        default: m = slope <= 1 ? 3 : 9; break;
+    }
+    s.mode = m;
+    s.data = { old == 1 ? 0.0f : (inv ? 1.0f : 0.0f), 2.0f };
+}
+
+// the response is measured: a small click goes through the filter itself (the models are close to linear at that level)
 std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sr)
 {
-    std::vector<float> out ((size_t) std::max (points, 2));
-    const double base = val (kX[(int) FxType::Filters - kFirst].p[0], s.p[0]);
-    const double reso = clampf (s.p[1], 0.0f, 1.0f), q = 0.55 + reso * 13.45, k = 1.0 / q;
-    const int slopeIdx = (int) std::lround (clampf (s.p[5], 0.0f, 1.0f) * 3.0f);
-    const int notches = 1 + (int) std::lround (clampf (s.p[5], 0.0f, 1.0f) * 5.0f);
-    const double g = std::tan (kPi * std::min (base, sr * 0.45) / sr);
+    std::vector<float> out ((size_t) std::max (points, 2), 0.0f);
+    FxSlot t = s;
+    t.p[3] = 0.5f;                                    // no sweep: the display shows the cutoff
+    t.data = { 0.0f, 2.0f };
+    const size_t N = 16384;
+    std::vector<float> imp (N, 0.0f);
+    const float amp = 0.001f;
+    imp[0] = amp;
+    const Param P { X (FxType::Filters), t };
+    fxFilters (t, P, imp, sr);
+    std::vector<Cx> X (N);
+    for (size_t i = 0; i < N; ++i) X[i] = (double) imp[i] / amp;
+    fft (X, false);
     for (size_t i = 0; i < out.size(); ++i)
     {
         const double f = 20.0 * std::pow (1000.0, (double) i / (double) (out.size() - 1));
-        const double w = 2.0 * kPi * std::min (f, sr * 0.49) / sr;
-        const Cx sv (0.0, std::tan (w / 2.0) / g);       // normalised analogue frequency
-        const Cx den2 = 1.0 + k * sv + sv * sv, den1 = 1.0 + sv;
-        Cx h (1.0, 0.0);
-        switch (s.mode)
-        {
-            case 0: { const Cx ap = (1.0 - sv) / (1.0 + sv); Cx a (1.0, 0.0); for (int n = 0; n < notches * 2; ++n) a *= ap; h = 0.5 * (1.0 + a); break; }
-            case 1:
-            {
-                const double D = sr / std::min (std::max (base, 20.0), sr * 0.25), fb = reso * 0.95;
-                h = (1.0 - 0.6 * reso) / (1.0 - fb * 0.9 * std::polar (1.0, -w * D));
-                break;
-            }
-            case 2: for (int n = 0; n <= slopeIdx; ++n) h *= (1.0 + sv * sv) / den2; break;
-            case 3: h = slopeIdx == 0 ? 1.0 / den1 : (slopeIdx == 1 ? 1.0 / den2 : (slopeIdx == 2 ? 1.0 / (den1 * den2) : 1.0 / (den2 * den2))); break;
-            case 4: h = slopeIdx == 0 ? sv / den1 : (slopeIdx == 1 ? sv * sv / den2 : (slopeIdx == 2 ? sv / den1 * sv * sv / den2 : (sv * sv / den2) * (sv * sv / den2))); break;
-            default: for (int n = 0; n <= slopeIdx; ++n) h *= (k * sv) / den2; break;
-        }
-        out[i] = (float) clampf ((float) (20.0 * std::log10 (std::max (std::abs (h), 1e-5))), -48.0f, 24.0f);
+        const double pos = std::min (f / sr * (double) N, (double) N / 2 - 1.0);
+        const size_t k0 = (size_t) pos;
+        const double fr = pos - (double) k0;
+        const double m = std::abs (X[k0]) * (1.0 - fr) + std::abs (X[k0 + 1]) * fr;
+        out[i] = (float) clampf ((float) (20.0 * std::log10 (std::max (m, 1e-5))), -48.0f, 24.0f);
     }
     return out;
 }
@@ -1948,7 +2112,7 @@ const FxTypeInfo& info (FxType t)
             c.name = x.name; c.category = x.category; c.numParams = x.n;
             for (int k = 0; k < kFxParams; ++k) c.paramNames[k] = x.p[k].name ? x.p[k].name : "";
             c.numModes = x.nm;
-            for (int k = 0; k < 12; ++k) c.modeNames[k] = x.modes[k] ? x.modes[k] : "";
+            for (int k = 0; k < 48; ++k) c.modeNames[k] = x.modes[k] ? x.modes[k] : "";
         }
         built = true;
     }
@@ -1962,13 +2126,6 @@ std::string paramText (FxType t, int mode, int i, float n)
     const PS& p = x.p[(size_t) i];
     const float v = val (p, n);
     if (t == FxType::Tremolo && mode == 5 && i == 2) return kGateNames[std::min (15, (int) (clampf (n, 0.0f, 1.0f) * 15.999f))];
-    if (t == FxType::Filters && i == 5)
-    {
-        if (mode == 1) return "-";
-        if (mode == 0) return fmt ("%.0f", (double) (1 + std::lround (clampf (n, 0.0f, 1.0f) * 5.0f)));
-        static const char* const sl[4] = { "6 dB", "12 dB", "18 dB", "24 dB" };
-        return sl[std::lround (clampf (n, 0.0f, 1.0f) * 3.0f)];
-    }
     if (t == FxType::Equalizer && i == 2) return fmt ("%+.2f oct", (double) v);
     if (t == FxType::Equalizer && i == 3) return fmt ("x%.2f", (double) v);
     if (t == FxType::Unison && i == 0) return fmt ("%.0f", (double) std::lround (v));
@@ -2013,7 +2170,7 @@ void setDefaults (FxSlot& s)
             for (int i = 0; i < 4; ++i) s.data[(size_t) (i * kEqStride)] = 1.0f;
             break;
         }
-        case FxType::Filters:    s.data = { 0.0f }; break;
+        case FxType::Filters:    s.data = { 0.0f, 2.0f }; break;      // polarity; layout version 2 (46 models)
         case FxType::CurveShaper: curvePreset (0, s.data); break;
         case FxType::Finisher:   s.data = { 1.0f, 1.0f }; break;
         case FxType::Multiband:  s.data = { 0, 0, 0, 1, 1, 1, 1, 1, 1, 0 }; break;

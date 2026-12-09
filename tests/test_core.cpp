@@ -359,7 +359,7 @@ int main()
             CHECK (kf::fxextra::eqResponseDb (cut, 100.0f, sr) < -30.0f && kf::fxextra::eqResponseDb (cut, 8000.0f, sr) > -1.0f, "equalizer low cut slope");
             // filters: low pass response falls, polarity flips, phaser notches
             auto lp = kf::makeFxSlot (kf::FxType::Filters);
-            lp.mode = 3; lp.p[0] = 0.5f; lp.p[5] = 1.0f;
+            lp.mode = 1; lp.p[0] = 0.5f;
             const auto resp = kf::fxextra::filtersResponseDb (lp, 100, sr);
             CHECK (resp.front() > -3.0f && resp.back() < -30.0f, "filters low pass response");
             auto lpInv = lp; lpInv.data[0] = 1.0f;
@@ -414,8 +414,8 @@ int main()
             txt += "r 0 3 type=6 on=1 mode=1 mix=0.5 trim=0 p0=0.3 p1=0.6 p2=0.3 p3=0.5 p4=0.5 p5=0.5\n";
             CHECK (kf::deserializePatch (txt, old), "old rack text parses");
             const auto& orack = old.slots[0].rack;
-            CHECK (orack.count >= 4 && orack.slots[0].type == kf::FxType::Filters && orack.slots[0].mode == 3 && orack.slots[1].type == kf::FxType::Equalizer
-                   && orack.slots[2].type == kf::FxType::TransientShaper && orack.slots[3].type == kf::FxType::Filters && orack.slots[3].mode == 1, "old effects are replaced");
+            CHECK (orack.count >= 4 && orack.slots[0].type == kf::FxType::Filters && orack.slots[0].mode == 0 && orack.slots[1].type == kf::FxType::Equalizer
+                   && orack.slots[2].type == kf::FxType::TransientShaper && orack.slots[3].type == kf::FxType::Filters && orack.slots[3].mode == 21, "old effects are replaced");
             CHECK (std::fabs (kf::fxextra::eqResponseDb (orack.slots[1], 40.0f, sr)) > 3.0f, "old EQ settings carried over");
             kf::KickPatch again;
             CHECK (kf::deserializePatch (kf::serializePatch (old), again) && again.slots[0].rack.slots[1].data == orack.slots[1].data, "effect data round trip");
@@ -500,6 +500,32 @@ int main()
         for (int i = 0; i <= 1000; ++i) { const float v = kf::fxextra::curveAt (t, (float) i / 1000.0f); lo = std::min (lo, v); hi = std::max (hi, v); }
         CHECK (lo >= 0.0f && hi <= 1.0f, "curveAt range");
         CHECK (std::fabs (kf::fxextra::curveAt (std::vector<float> (64, 0.5f), 0.37f) - 0.5f) < 1e-6f, "flat curve is unity");
+    }
+    {   // Filters: all 46 models render finite, are levelled and differ; the response display follows the cutoff
+        const auto base4 = kf::makeStylePatch (1, 4);
+        const auto layer4 = kf::renderSlot (base4.slots[0], sr);
+        int same = 0;
+        for (int m = 0; m < kf::fxextra::kFilterModes; ++m)
+            for (float res : { 0.2f, 0.9f })
+            {
+                auto f = kf::makeFxSlot (kf::FxType::Filters);
+                f.mode = m; f.p[1] = res; f.p[0] = 0.45f;
+                auto sl = base4.slots[0]; sl.rack.slots[0] = f; sl.rack.count = 1;
+                const auto o = kf::renderSlot (sl, sr);
+                CHECK (finiteAll (o) && peak (o) <= 1.0001f, "filter model %d res %.1f renders finite", m, res);
+                if (o == layer4) ++same;
+                const auto resp = kf::fxextra::filtersResponseDb (f, 64, sr);
+                CHECK (finiteAll (resp), "filter model %d response finite", m);
+            }
+        CHECK (same == 0, "every filter model changes the sound (%d did not)", same);
+        auto hp = kf::makeFxSlot (kf::FxType::Filters);
+        hp.mode = 2; hp.p[0] = 0.5f;
+        const auto hr = kf::fxextra::filtersResponseDb (hp, 100, sr);
+        CHECK (hr.front() < -30.0f && hr.back() > -3.0f, "high pass response");
+        auto oldf = kf::makeFxSlot (kf::FxType::Filters);
+        oldf.data = { 1.0f }; oldf.mode = 3; oldf.p[5] = 1.0f;      // first version: low pass 24 dB, inverted
+        kf::fxextra::filtersUpgrade (oldf);
+        CHECK (oldf.mode == 0 && oldf.data.size() == 2 && oldf.data[0] > 0.5f, "first version filters are upgraded");
     }
     {   // Equalizer: every band type, harmonics, combs, presets, upgrade of the first layout
         const auto base3 = kf::makeStylePatch (1, 4);
