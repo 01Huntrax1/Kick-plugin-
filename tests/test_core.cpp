@@ -27,6 +27,7 @@ static float rmsRange (const std::vector<float>& v, size_t a, size_t b)
 int main()
 {
     const double sr = 44100.0;
+    std::printf ("main start\n"); std::fflush (stdout);
 
     // every style renders, is finite, non-silent, one beat long, and levelled
     for (int s = 0; s < kf::styleCount(); ++s)
@@ -42,6 +43,7 @@ int main()
             CHECK (peak (k) <= 1.0001f, "style %s seed %u clips (%.3f)", kf::styleName (s), seed, peak (k));
         }
 
+    std::printf ("styles done\n"); std::fflush (stdout);
     // determinism
     {
         auto a = kf::renderKick (kf::makeStylePatch (1, 99), sr);
@@ -270,6 +272,7 @@ int main()
         CHECK (q.slots[6].isSample && q.slots[6].sampleName == "my kick = 100%.wav" && !q.slots[6].sample, "sample name round trip (no audio)");
     }
 
+    std::printf ("rack section\n"); std::fflush (stdout);
     // ---- layer FX rack
     {
         auto base = kf::makeStylePatch (1, 4);
@@ -282,7 +285,7 @@ int main()
             for (int m = 0; m < modes; ++m)
                 for (float pv : { 0.0f, 0.5f, 1.0f })
                 {
-                    std::fprintf (stderr, "fx %s mode %d p=%.1f\n", info.name, m, pv); std::fflush (stderr);   // progress, so a crash shows where
+                    std::printf ("fx %s mode %d p=%.1f\n", info.name, m, pv); std::fflush (stdout);   // progress, so a crash shows where
                     kf::SlotParams s = base.slots[0];
                     kf::FxSlot fx = kf::makeFxSlot ((kf::FxType) t);
                     fx.mode = m;
