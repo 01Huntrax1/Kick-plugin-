@@ -1948,7 +1948,7 @@ std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sr)
     return out;
 }
 
-std::vector<float> spectrumDb (const std::vector<float>& buf, double sr, int points)
+std::vector<float> spectrumAbsDb (const std::vector<float>& buf, double sr, int points)
 {
     std::vector<float> out ((size_t) std::max (points, 2), -90.0f);
     const size_t N = std::min<size_t> (buf.size(), 1u << 16);
@@ -1960,7 +1960,6 @@ std::vector<float> spectrumDb (const std::vector<float>& buf, double sr, int poi
     fft (X, false);
     const double binHz = sr / (double) sz;
     const double ratio = std::pow (1000.0, 1.0 / (double) (out.size() - 1));
-    float peak = -200.0f;
     for (size_t p = 0; p < out.size(); ++p)
     {
         const double f = 20.0 * std::pow (1000.0, (double) p / (double) (out.size() - 1));
@@ -1970,8 +1969,15 @@ std::vector<float> spectrumDb (const std::vector<float>& buf, double sr, int poi
         for (size_t k = k0; k <= k1; ++k) pw += std::norm (X[k]);
         pw /= (double) (k1 - k0 + 1);
         out[p] = (float) (10.0 * std::log10 (std::max (pw, 1e-20)));
-        peak = std::max (peak, out[p]);
     }
+    return out;
+}
+
+std::vector<float> spectrumDb (const std::vector<float>& buf, double sr, int points)
+{
+    auto out = spectrumAbsDb (buf, sr, points);
+    float peak = -200.0f;
+    for (float v : out) peak = std::max (peak, v);
     for (auto& v : out) v = std::max (-90.0f, v - peak);
     return out;
 }

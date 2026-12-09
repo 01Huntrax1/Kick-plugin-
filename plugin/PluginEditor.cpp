@@ -381,7 +381,8 @@ RackPanel::RackPanel (CetanuProcessor& p) : proc (p), ctx (p)
     filtersPanel = std::make_unique<kfui::GraphPanel> (ctx, kfui::GraphPanel::Filters);
     transientPanel = std::make_unique<kfui::GraphPanel> (ctx, kfui::GraphPanel::Transient);
     finisherPanel = std::make_unique<kfui::GraphPanel> (ctx, kfui::GraphPanel::Finisher);
-    for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get() })
+    scopePanel = std::make_unique<kfui::ScopePanel> (ctx);
+    for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get(), scopePanel.get() })
         addChildComponent (*c);
     for (auto* b : { &addBtn, &diceBtn, &clearBtn }) addAndMakeVisible (*b);
     addBtn.onClick = [this] { showAddMenu(); };
@@ -491,6 +492,10 @@ juce::Component* RackPanel::customPage (int type)
         case kf::FxType::Filters:         return filtersPanel.get();
         case kf::FxType::TransientShaper: return transientPanel.get();
         case kf::FxType::Finisher:        return finisherPanel.get();
+        case kf::FxType::Distortion: case kf::FxType::BitCrush: case kf::FxType::Clipper: case kf::FxType::Compressor: case kf::FxType::Delay: case kf::FxType::Chorus:
+        case kf::FxType::Flanger: case kf::FxType::Phaser: case kf::FxType::Tremolo: case kf::FxType::Reverb: case kf::FxType::Saturator: case kf::FxType::Waveshaper:
+        case kf::FxType::Unison: case kf::FxType::Plasma: case kf::FxType::Granular: case kf::FxType::Warp: case kf::FxType::Filterbank: case kf::FxType::Console:
+        case kf::FxType::Convolution: case kf::FxType::CloudSeed: case kf::FxType::Waveguide: case kf::FxType::Spectral: return scopePanel.get();
         default: return nullptr;
     }
 }
@@ -499,7 +504,7 @@ void RackPanel::computeSignals()
 {
     ctx.in.clear(); ctx.out.clear();
     const auto* x = ctx.slot();
-    if (! x || customPage ((int) x->type) == nullptr) return;
+    if (! x || customPage ((int) x->type) == nullptr || customPage ((int) x->type) == scopePanel.get()) return;      // the scope measures the effect itself
     ctx.sr = 44100.0;
     ctx.in = kf::rackInput (proc.getPatch(), layer, sel, ctx.sr);
     ctx.out = ctx.in;
@@ -520,6 +525,7 @@ void RackPanel::timerCallback()
     {
         if (pg == eqPanel.get()) eqPanel->signalsChanged();
         else if (pg == mbPanel.get()) mbPanel->signalsChanged();
+        else if (pg == scopePanel.get()) scopePanel->signalsChanged();
         else pg->repaint();
     }
 }
@@ -558,13 +564,14 @@ void RackPanel::refresh()
         const bool pageChanged = type != lastSignalType || sel != lastSignalSel || layer != lastSignalLayer;
         lastSignalType = type; lastSignalSel = sel; lastSignalLayer = layer;
         if (pageChanged) { stopTimer(); computeSignals(); }
-        for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get() })
+        for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get(), scopePanel.get() })
             c->setVisible (c == customPage (type));
         if (pageChanged)
         {
             if (type == (int) kf::FxType::Equalizer) eqPanel->signalsChanged();
             else if (type == (int) kf::FxType::Multiband) mbPanel->signalsChanged();
             else if (type == (int) kf::FxType::CurveShaper) shaperPanel->rebuildShapes();
+            else if (customPage (type) == scopePanel.get()) scopePanel->signalsChanged();
         }
         else if (customPage (type) != nullptr && ! isTimerRunning()) startTimer (50);
         if (type == (int) kf::FxType::Equalizer) eqPanel->refresh();
@@ -573,6 +580,7 @@ void RackPanel::refresh()
         else if (type == (int) kf::FxType::Filters) filtersPanel->refresh();
         else if (type == (int) kf::FxType::TransientShaper) transientPanel->refresh();
         else if (type == (int) kf::FxType::Finisher) finisherPanel->refresh();
+        else if (customPage (type) == scopePanel.get()) scopePanel->refresh();
         const auto& x = r.slots[(size_t) sel];
         modeBox.setSelectedId (x.mode + 1, juce::dontSendNotification);
         irLabel.setText (x.irName.empty() ? juce::String ("no impulse response chosen") : juce::String (x.irName).fromLastOccurrenceOf ("/", false, false), juce::dontSendNotification);
@@ -583,7 +591,7 @@ void RackPanel::refresh()
         const float a = x.on ? 1.0f : 0.45f;
         for (auto& k : knobs) { k.s.setAlpha (a); k.l.setAlpha (a); }
     }
-    if (! have) for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get() }) c->setVisible (false);
+    if (! have) for (auto* c : std::initializer_list<juce::Component*> { eqPanel.get(), mbPanel.get(), shaperPanel.get(), filtersPanel.get(), transientPanel.get(), finisherPanel.get(), scopePanel.get() }) c->setVisible (false);
     repaint();
 }
 

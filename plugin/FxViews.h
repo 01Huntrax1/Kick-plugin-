@@ -155,4 +155,27 @@ private:
     std::vector<float> spec;
     juce::TextButton toggleA, toggleB;
 };
+
+// Display for every other effect: left the characteristic (transfer curve for the distortions, level curve for the compressor, the answer
+// to a click for the time based effects), right the frequency response. Both are measured by running test signals through the effect.
+class ScopePanel : public juce::Component
+{
+public:
+    explicit ScopePanel (FxContext&);
+    void refresh() { repaint(); }
+    void signalsChanged();            // measure the selected effect again
+    void paint (juce::Graphics&) override;
+
+private:
+    enum Left { Transfer, Level, Impulse };
+    static Left leftFor (kf::FxType);
+    void paintTransfer (juce::Graphics&, juce::Rectangle<int>);
+    void paintLevel (juce::Graphics&, juce::Rectangle<int>);
+    void paintImpulse (juce::Graphics&, juce::Rectangle<int>);
+    void paintResponse (juce::Graphics&, juce::Rectangle<int>);
+
+    FxContext& c;
+    Left left = Impulse;
+    kf::FxProbe probe;
+};
 } // namespace kfui

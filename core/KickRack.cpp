@@ -314,6 +314,74 @@ void Rack::move (int i, int delta)
     std::swap (slots[(size_t) i], slots[(size_t) j]);
 }
 
+FxProbe probeEffect (const FxSlot& slot, double sr, int what)
+{
+    FxProbe pr;
+    FxSlot t = slot;
+    t.on = true; t.mix = 1.0f; t.trimDb = 0.0f;
+    auto rms = [] (const std::vector<float>& v, size_t from)
+    {
+        double e = 0.0;
+        for (size_t i = from; i < v.size(); ++i) e += (double) v[i] * v[i];
+        return std::sqrt (e / (double) std::max<size_t> (1, v.size() - from));
+    };
+    if (what & ProbeTransfer)
+    {
+        const size_t N = (size_t) (sr / 40.0 * 6.0);
+        std::vector<float> in (N), out;
+        for (size_t i = 0; i < N; ++i) in[i] = (float) std::sin (2.0 * 3.14159265358979 * 40.0 * (double) i / sr);
+        out = in;
+        runEffect (t, out, sr);
+        std::vector<double> sum (65, 0.0), cnt (65, 0.0);
+        for (size_t i = N / 3; i < N; ++i)
+        {
+            const int bin = std::min (64, std::max (0, (int) std::lround ((in[i] * 0.5f + 0.5f) * 64.0f)));
+            sum[(size_t) bin] += out[i]; cnt[(size_t) bin] += 1.0;
+        }
+        pr.transfer.assign (65, 0.0f);
+        float last = -1.0f;
+        for (int i = 0; i < 65; ++i)
+        {
+            if (cnt[(size_t) i] > 0.0) last = (float) (sum[(size_t) i] / cnt[(size_t) i]);
+            else if (i > 0) last = pr.transfer[(size_t) i - 1];
+            pr.transfer[(size_t) i] = std::isfinite (last) ? last : 0.0f;
+        }
+    }
+    if (what & ProbeLevel)
+    {
+        pr.level.assign (16, -90.0f);
+        const size_t N = 14000;
+        for (int k = 0; k < 16; ++k)
+        {
+            const float a = std::pow (10.0f, (-60.0f + 4.0f * (float) k) / 20.0f);
+            std::vector<float> v (N);
+            for (size_t i = 0; i < N; ++i) v[i] = a * (float) std::sin (2.0 * 3.14159265358979 * 1000.0 * (double) i / sr);
+            runEffect (t, v, sr);
+            const double amp = rms (v, N - 3000) * 1.41421356;      // amplitude of the sine that comes out
+            pr.level[(size_t) k] = (float) std::max (-90.0, 20.0 * std::log10 (std::max (amp, 1e-6)));
+        }
+    }
+    if (what & ProbeImpulse)
+    {
+        pr.impulse.assign (32768, 0.0f);
+        pr.impulse[0] = 1.0f;
+        runEffect (t, pr.impulse, sr);
+        for (auto& v : pr.impulse) if (! std::isfinite (v)) v = 0.0f;
+    }
+    if (what & ProbeResponse)
+    {
+        std::vector<float> in (16384);
+        unsigned seed = 12345u;
+        for (auto& v : in) { seed = seed * 1664525u + 1013904223u; v = ((float) (seed >> 8) / 8388608.0f - 1.0f) * 0.25f; }
+        auto out = in;
+        runEffect (t, out, sr);
+        const auto a = fxextra::spectrumAbsDb (in, sr, 120), b = fxextra::spectrumAbsDb (out, sr, 120);
+        pr.response.resize (120);
+        for (size_t i = 0; i < 120; ++i) pr.response[i] = std::min (60.0f, std::max (-90.0f, b[i] - a[i]));
+    }
+    return pr;
+}
+
 void processRack (const Rack& rack, std::vector<float>& buf, double sr)
 {
     if (buf.empty()) return;

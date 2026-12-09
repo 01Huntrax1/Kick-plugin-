@@ -42,6 +42,7 @@ void filtersUpgrade (FxSlot& s);               // Filters of the first version (
 float eqResponseDb (const FxSlot& s, float hz, double sampleRate);                                      // magnitude of all enabled bands
 std::vector<float> eqResponseCurve (const FxSlot& s, int points, double sampleRate, int onlyBand = -1);   // log spaced 20 Hz .. 20 kHz, in dB
 std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sampleRate);            // log spaced 20 Hz .. 20 kHz
+std::vector<float> spectrumAbsDb (const std::vector<float>& buf, double sampleRate, int points);   // like spectrumDb, but not normalised (power in dB)
 std::vector<float> spectrumDb (const std::vector<float>& buf, double sampleRate, int points);     // log spaced 20 Hz .. 20 kHz, 0 dB = loudest
 // Curve Shaper as points: FxSlot::data = 64 baked values, then [count, (x, y, bend) * count]. The bend of a point shapes the line to
 // the next point (0 straight, > 0 starts slow, < 0 starts fast). Data without the point block (presets, old patches) is fitted.

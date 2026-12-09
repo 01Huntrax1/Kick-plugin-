@@ -257,6 +257,16 @@ std::vector<float> renderKick (const KickPatch& patch, double sampleRate,
                                RenderStats* stats = nullptr);
 
 // The signal that enters effect `fxIndex` of a rack (layer -1 = the master rack): for the graphs of the effect pages.
+// What an effect does, measured by running test signals through it (for the displays of the effect pages)
+enum ProbeKind { ProbeTransfer = 1, ProbeLevel = 2, ProbeImpulse = 4, ProbeResponse = 8 };
+struct FxProbe
+{
+    std::vector<float> transfer;    // 65 values: output for an input that goes from -1 to +1
+    std::vector<float> level;       // 16 values: output level (dB) for input levels from -60 to 0 dB in 4 dB steps
+    std::vector<float> impulse;     // the answer to a click (32768 samples)
+    std::vector<float> response;    // 120 values: gain in dB from 20 Hz to 20 kHz (noise in, noise out)
+};
+FxProbe probeEffect (const FxSlot& slot, double sampleRate, int what);
 std::vector<float> rackInput (const KickPatch& patch, int layer, int fxIndex, double sampleRate);
 
 // Each slot rendered on its own (post offset, pre FX), for stem export / display.

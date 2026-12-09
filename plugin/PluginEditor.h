@@ -220,6 +220,7 @@ private:
     std::unique_ptr<kfui::MultibandPanel> mbPanel;
     std::unique_ptr<kfui::ShaperPanel> shaperPanel;
     std::unique_ptr<kfui::GraphPanel> filtersPanel, transientPanel, finisherPanel;
+    std::unique_ptr<kfui::ScopePanel> scopePanel;
     int layer = 0, sel = 0;
     int shownType = -1;
     int lastSignalType = -1, lastSignalSel = -1, lastSignalLayer = -2;

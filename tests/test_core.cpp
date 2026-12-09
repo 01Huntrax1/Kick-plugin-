@@ -501,6 +501,22 @@ int main()
         CHECK (lo >= 0.0f && hi <= 1.0f, "curveAt range");
         CHECK (std::fabs (kf::fxextra::curveAt (std::vector<float> (64, 0.5f), 0.37f) - 0.5f) < 1e-6f, "flat curve is unity");
     }
+    {   // probes for the effect displays
+        auto clip = kf::makeFxSlot (kf::FxType::Clipper);
+        clip.mode = 1; clip.p[0] = 1.0f; clip.p[1] = 0.5f;
+        const auto pc = kf::probeEffect (clip, sr, kf::ProbeTransfer | kf::ProbeLevel | kf::ProbeResponse);
+        CHECK (pc.transfer.size() == 65 && finiteAll (pc.transfer) && pc.level.size() == 16 && finiteAll (pc.level) && pc.response.size() == 120 && finiteAll (pc.response), "probe sizes and values");
+        CHECK (pc.transfer[64] > 0.05f && pc.transfer[64] < 1.0f && std::fabs (pc.transfer[64] + pc.transfer[0]) < 0.1f, "clipper transfer saturates (%.2f)", pc.transfer[64]);
+        auto dl = kf::makeFxSlot (kf::FxType::Delay);
+        const auto pd = kf::probeEffect (dl, sr, kf::ProbeImpulse);
+        double tail = 0.0;
+        for (size_t i = 2000; i < pd.impulse.size(); ++i) tail += std::fabs (pd.impulse[i]);
+        CHECK (pd.impulse.size() == 32768 && tail > 0.01, "delay impulse has echoes (%.3f)", tail);
+        auto cp = kf::makeFxSlot (kf::FxType::Compressor);
+        cp.p[0] = 0.2f; cp.p[1] = 1.0f;
+        const auto pq = kf::probeEffect (cp, sr, kf::ProbeLevel);
+        CHECK (finiteAll (pq.level) && pq.level[15] > pq.level[0], "compressor level curve rises");
+    }
     {   // Filters: all 46 models render finite, are levelled and differ; the response display follows the cutoff
         const auto base4 = kf::makeStylePatch (1, 4);
         const auto layer4 = kf::renderSlot (base4.slots[0], sr);

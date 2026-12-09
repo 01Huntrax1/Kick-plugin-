@@ -1113,4 +1113,165 @@ void GraphPanel::mouseDrag (const juce::MouseEvent& e)
     c.edit ([n0, n1] (kf::FxSlot& x) { x.p[0] = n0; x.p[1] = n1; }, false);
     refresh();
 }
+
+// ================================================================= Scope ===
+ScopePanel::ScopePanel (FxContext& ctx) : c (ctx) {}
+
+ScopePanel::Left ScopePanel::leftFor (kf::FxType t)
+{
+    switch (t)
+    {
+        case kf::FxType::Distortion: case kf::FxType::BitCrush: case kf::FxType::Clipper: case kf::FxType::Saturator:
+        case kf::FxType::Waveshaper: case kf::FxType::Plasma: case kf::FxType::Console: return Transfer;
+        case kf::FxType::Compressor: return Level;
+        default: return Impulse;
+    }
+}
+
+void ScopePanel::signalsChanged()
+{
+    const auto* x = c.slot();
+    if (! x) return;
+    left = leftFor (x->type);
+    probe = kf::probeEffect (*x, c.sr, (left == Transfer ? kf::ProbeTransfer : (left == Level ? kf::ProbeLevel : kf::ProbeImpulse)) | kf::ProbeResponse);
+    repaint();
+}
+
+void ScopePanel::paint (juce::Graphics& g)
+{
+    if (! c.slot()) return;
+    auto r = getLocalBounds();
+    auto l = r.removeFromLeft (r.getWidth() / 2 - 4);
+    r.removeFromLeft (8);
+    g.setFont (theme::condensed (11.0f).withExtraKerningFactor (0.08f));
+    auto title = [&] (juce::Rectangle<int>& area, const char* t)
+    {
+        g.setColour (theme::dim);
+        g.drawText (t, area.removeFromTop (16), juce::Justification::centredLeft);
+    };
+    title (l, left == Transfer ? "TRANSFER CURVE" : (left == Level ? "LEVEL IN / OUT" : "ANSWER TO A CLICK"));
+    title (r, "FREQUENCY RESPONSE");
+    if (left == Transfer) paintTransfer (g, l);
+    else if (left == Level) paintLevel (g, l);
+    else paintImpulse (g, l);
+    paintResponse (g, r);
+}
+
+void ScopePanel::paintTransfer (juce::Graphics& g, juce::Rectangle<int> r)
+{
+    paintBack (g, r);
+    const auto sq = r.withSizeKeepingCentre (std::min (r.getWidth(), r.getHeight()), std::min (r.getWidth(), r.getHeight())).reduced (6);
+    g.setColour (juce::Colours::white.withAlpha (0.08f));
+    g.drawHorizontalLine (sq.getCentreY(), (float) sq.getX(), (float) sq.getRight());
+    g.drawVerticalLine (sq.getCentreX(), (float) sq.getY(), (float) sq.getBottom());
+    g.drawRect (sq);
+    g.setColour (juce::Colours::white.withAlpha (0.18f));
+    g.drawLine ((float) sq.getX(), (float) sq.getBottom(), (float) sq.getRight(), (float) sq.getY(), 1.0f);
+    if (probe.transfer.size() != 65) return;
+    juce::Path p;
+    for (int i = 0; i < 65; ++i)
+    {
+        const float px = (float) sq.getX() + (float) sq.getWidth() * (float) i / 64.0f;
+        const float py = (float) sq.getCentreY() - juce::jlimit (-1.2f, 1.2f, probe.transfer[(size_t) i]) * 0.5f * (float) sq.getHeight();
+        if (i == 0) p.startNewSubPath (px, py); else p.lineTo (px, py);
+    }
+    g.saveState();
+    g.reduceClipRegion (sq);
+    g.setColour (theme::red);
+    g.strokePath (p, juce::PathStrokeType (2.0f));
+    g.restoreState();
+    g.setColour (theme::dim);
+    g.setFont (theme::mono (10.0f, false));
+    g.drawText ("in", sq.getRight() - 24, sq.getCentreY() + 2, 22, 11, juce::Justification::right);
+    g.drawText ("out", sq.getCentreX() + 3, sq.getY() + 1, 30, 11, juce::Justification::left);
+}
+
+void ScopePanel::paintLevel (juce::Graphics& g, juce::Rectangle<int> r)
+{
+    paintBack (g, r);
+    const auto sq = r.withSizeKeepingCentre (std::min (r.getWidth(), r.getHeight()), std::min (r.getWidth(), r.getHeight())).reduced (8);
+    auto X = [&] (float db) { return (float) sq.getX() + (float) sq.getWidth() * (db + 60.0f) / 60.0f; };
+    auto Y = [&] (float db) { return (float) sq.getBottom() - (float) sq.getHeight() * (juce::jlimit (-60.0f, 6.0f, db) + 60.0f) / 66.0f; };
+    g.setFont (theme::mono (9.0f, false));
+    for (float db : { -48.0f, -36.0f, -24.0f, -12.0f, 0.0f })
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.drawVerticalLine ((int) X (db), (float) sq.getY(), (float) sq.getBottom());
+        g.drawHorizontalLine ((int) Y (db), (float) sq.getX(), (float) sq.getRight());
+        g.setColour (theme::dim);
+        g.drawText (juce::String ((int) db), (int) X (db) - 12, sq.getBottom() + 0, 24, 10, juce::Justification::centred);
+    }
+    g.setColour (juce::Colours::white.withAlpha (0.2f));
+    g.drawLine (X (-60.0f), Y (-60.0f), X (0.0f), Y (0.0f), 1.0f);      // unity
+    if (probe.level.size() != 16) return;
+    juce::Path p;
+    for (int i = 0; i < 16; ++i)
+    {
+        const float px = X (-60.0f + 4.0f * (float) i), py = Y (probe.level[(size_t) i]);
+        if (i == 0) p.startNewSubPath (px, py); else p.lineTo (px, py);
+    }
+    g.saveState();
+    g.reduceClipRegion (sq.expanded (2));
+    g.setColour (theme::red);
+    g.strokePath (p, juce::PathStrokeType (2.0f));
+    g.restoreState();
+}
+
+void ScopePanel::paintImpulse (juce::Graphics& g, juce::Rectangle<int> r)
+{
+    paintBack (g, r);
+    auto a = r.reduced (4, 4);
+    if (probe.impulse.empty()) return;
+    // show as much of the answer as there is something to see: up to the last sample that is above -60 dB of the peak
+    float pk = 1e-6f;
+    for (float v : probe.impulse) pk = std::max (pk, std::fabs (v));
+    size_t len = 512;
+    for (size_t i = probe.impulse.size(); i-- > 0;) if (std::fabs (probe.impulse[i]) > pk * 0.001f) { len = std::max<size_t> (512, i + 1); break; }
+    std::vector<float> w (probe.impulse.begin(), probe.impulse.begin() + (long) std::min (len, probe.impulse.size()));
+    g.setColour (juce::Colours::white.withAlpha (0.1f));
+    g.drawHorizontalLine (a.getCentreY(), (float) a.getX(), (float) a.getRight());
+    paintWave (g, w, a, pk, theme::red.withAlpha (0.85f));
+    const double ms = (double) w.size() / c.sr * 1000.0;
+    g.setColour (theme::dim);
+    g.setFont (theme::mono (10.0f, false));
+    g.drawText ((ms < 100.0 ? juce::String (ms, 1) : juce::String (juce::roundToInt (ms))) + " ms", a.removeFromBottom (12), juce::Justification::bottomRight);
+}
+
+void ScopePanel::paintResponse (juce::Graphics& g, juce::Rectangle<int> r)
+{
+    paintBack (g, r);
+    auto a = r.reduced (2, 4);
+    if (probe.response.size() < 2) return;
+    float lo = 0.0f, hi = 0.0f;
+    for (float v : probe.response) { lo = std::min (lo, v); hi = std::max (hi, v); }
+    lo = juce::jlimit (-60.0f, -12.0f, std::floor ((lo - 3.0f) / 12.0f) * 12.0f);
+    hi = juce::jlimit (6.0f, 48.0f, std::ceil ((hi + 3.0f) / 12.0f) * 12.0f);
+    auto Y = [&] (float db) { return (float) a.getBottom() - (float) a.getHeight() * (juce::jlimit (lo, hi, db) - lo) / (hi - lo); };
+    g.saveState();
+    g.reduceClipRegion (r);
+    paintFreqGrid (g, a);
+    g.setFont (theme::mono (9.0f, false));
+    for (float db = std::ceil (lo / 12.0f) * 12.0f; db <= hi; db += 12.0f)
+    {
+        g.setColour (juce::Colours::white.withAlpha (db == 0.0f ? 0.2f : 0.06f));
+        g.drawHorizontalLine ((int) Y (db), (float) a.getX(), (float) a.getRight());
+        g.setColour (theme::dim);
+        g.drawText (juce::String ((int) db), a.getX() + 3, (int) Y (db) - 10, 24, 10, juce::Justification::left);
+    }
+    juce::Path p;
+    for (size_t i = 0; i < probe.response.size(); ++i)
+    {
+        const float px = (float) a.getX() + (float) a.getWidth() * (float) i / (float) (probe.response.size() - 1);
+        if (i == 0) p.startNewSubPath (px, Y (probe.response[i])); else p.lineTo (px, Y (probe.response[i]));
+    }
+    juce::Path fill (p);
+    fill.lineTo ((float) a.getRight(), Y (0.0f));
+    fill.lineTo ((float) a.getX(), Y (0.0f));
+    fill.closeSubPath();
+    g.setColour (theme::red.withAlpha (0.14f));
+    g.fillPath (fill);
+    g.setColour (theme::red);
+    g.strokePath (p, juce::PathStrokeType (1.8f));
+    g.restoreState();
+}
 } // namespace kfui
