@@ -491,6 +491,16 @@ int main()
         CHECK (p.slots[2].ampMseg.count == 2, "mseg survives a roll");
     }
 
+    {   // Curve Shaper: smooth interpolation hits the control points and stays inside 0..1
+        std::vector<float> t;
+        kf::fxextra::curvePreset (7, t);
+        for (int i = 0; i < kf::fxextra::kCurvePoints; i += 5)
+            CHECK (std::fabs (kf::fxextra::curveAt (t, (float) i / (float) (kf::fxextra::kCurvePoints - 1)) - t[(size_t) i]) < 1e-4f, "curveAt passes through point %d", i);
+        float lo = 1, hi = 0;
+        for (int i = 0; i <= 1000; ++i) { const float v = kf::fxextra::curveAt (t, (float) i / 1000.0f); lo = std::min (lo, v); hi = std::max (hi, v); }
+        CHECK (lo >= 0.0f && hi <= 1.0f, "curveAt range");
+        CHECK (std::fabs (kf::fxextra::curveAt (std::vector<float> (64, 0.5f), 0.37f) - 0.5f) < 1e-6f, "flat curve is unity");
+    }
     if (failures == 0) std::printf ("all kick core tests passed\n");
     return failures == 0 ? 0 : 1;
 }

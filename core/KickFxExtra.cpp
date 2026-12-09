@@ -1414,12 +1414,7 @@ void fxCurveShaper (const FxSlot& s, const Param& P, std::vector<float>& b, doub
     if (N < 2) return;
     for (int i = 0; i < N; ++i)
     {
-        const float pos = (float) i / (float) (N - 1) * (float) (kCurvePoints - 1);
-        const int i0 = std::min ((int) pos, kCurvePoints - 2);
-        const float f = pos - (float) i0;
-        const float a = i0 < (int) s.data.size() ? s.data[(size_t) i0] : 0.5f;
-        const float c = i0 + 1 < (int) s.data.size() ? s.data[(size_t) i0 + 1] : 0.5f;
-        const float gain = 2.0f * clampf (a + (c - a) * f, 0.0f, 1.0f);
+        const float gain = 2.0f * curveAt (s.data, (float) i / (float) (N - 1));
         b[(size_t) i] *= 1.0f + amount * (gain - 1.0f);
     }
 }
@@ -1607,6 +1602,18 @@ std::vector<float> spectrumDb (const std::vector<float>& buf, double sr, int poi
 
 const char* const kCurveNames[kCurvePresets] = { "Flat", "Punch", "Soft attack", "Pump", "Fade out", "Gate half", "Scoop", "Stutter" };
 const char* curvePresetName (int i) { return kCurveNames[std::min (std::max (i, 0), kCurvePresets - 1)]; }
+
+float curveAt (const std::vector<float>& t, float x)
+{
+    const int n = kCurvePoints;
+    const float pos = clampf (x, 0.0f, 1.0f) * (float) (n - 1);
+    const int i1 = std::min ((int) pos, n - 2);
+    const float f = pos - (float) i1;
+    auto at = [&] (int i) { i = std::min (std::max (i, 0), n - 1); return i < (int) t.size() ? t[(size_t) i] : 0.5f; };
+    const float p0 = at (i1 - 1), p1 = at (i1), p2 = at (i1 + 1), p3 = at (i1 + 2);
+    const float v = 0.5f * (2.0f * p1 + (p2 - p0) * f + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * f * f + (3.0f * p1 - p0 - 3.0f * p2 + p3) * f * f * f);
+    return clampf (v, 0.0f, 1.0f);
+}
 
 void curvePreset (int index, std::vector<float>& t)
 {

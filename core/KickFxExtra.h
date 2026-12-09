@@ -24,6 +24,7 @@ float eqResponseDb (const std::vector<float>& data, float hz, double sampleRate)
 std::vector<float> eqResponseCurve (const std::vector<float>& data, int points, double sampleRate);    // log spaced 20 Hz .. 20 kHz, sections built once
 std::vector<float> filtersResponseDb (const FxSlot& s, int points, double sampleRate);            // log spaced 20 Hz .. 20 kHz
 std::vector<float> spectrumDb (const std::vector<float>& buf, double sampleRate, int points);     // log spaced 20 Hz .. 20 kHz, 0 dB = loudest
+float curveAt (const std::vector<float>& table, float x01);                                       // smooth (Catmull-Rom) value 0..1 at a position over the kick
 void curvePreset (int index, std::vector<float>& table);                                           // 64 points
 const char* curvePresetName (int index);
 std::string paramText (FxType t, int mode, int param, float normalised);

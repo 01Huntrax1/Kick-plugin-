@@ -98,19 +98,23 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override { last = { -1, -1 }; }
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hover = { -1, -1 }; repaint(); }
     void mouseDoubleClick (const juce::MouseEvent&) override;
 
 private:
     struct Shape { juce::String name; bool user = false; std::vector<float> table; };
-    void paintAt (juce::Point<int>, bool undoable);
+    void paintAt (juce::Point<int>, bool erase);
+    void modify (std::function<void (std::vector<float>&)>);   // smooth / flip / reverse the whole curve
     void apply (const std::vector<float>&);
     juce::Rectangle<int> thumb (int i) const;
 
     FxContext& c;
     juce::Rectangle<int> graph, shapes;
-    juce::Point<int> last { -1, -1 };
+    juce::Point<int> last { -1, -1 }, hover { -1, -1 };
+    int anchorY = 0;
     std::vector<Shape> list;
-    juce::TextButton saveBtn { "SAVE SHAPE" }, resetBtn { "RESET" };
+    juce::TextButton saveBtn { "SAVE SHAPE" }, resetBtn { "RESET" }, smoothBtn { "SMOOTH" }, flipBtn { "FLIP" }, revBtn { "REVERSE" };
 };
 
 // the small signal displays: Filters (response, drag to move cutoff and resonance), Transient Shaper (waveform before / after),
