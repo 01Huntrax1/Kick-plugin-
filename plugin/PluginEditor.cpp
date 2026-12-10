@@ -2423,7 +2423,11 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     {
         proc.saveSlotWavetableToVault (wtEditorSlot, label);   // the layer now points at the vault file
     };
-    wtEditor.onClose = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<CetanuEditor> (this)] { if (safe != nullptr) safe->refreshFromPatch(); }); };
+    wtEditor.onClose = [this]
+    {
+        juce::Component::SafePointer<CetanuEditor> safe (this);
+        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->refreshFromPatch(); });
+    };
 
     // ---- fx page: rack selector (master chain / one rack per layer), then the chosen rack
     fxPage.addAndMakeVisible (masterFx);
