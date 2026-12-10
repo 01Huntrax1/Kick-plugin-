@@ -24,6 +24,8 @@ endif()
 add_library(kickcore STATIC core/KickCore.cpp core/KickRack.cpp core/KickFxExtra.cpp
         core/KickWt.cpp)
 target_include_directories(kickcore PUBLIC core)
+find_package(Threads REQUIRED)
+target_link_libraries(kickcore PUBLIC Threads::Threads)
 
 if(CETANU_BUILD_TESTS)
     enable_testing()

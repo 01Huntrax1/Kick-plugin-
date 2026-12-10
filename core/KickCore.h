@@ -90,6 +90,8 @@ struct ModBank
 {
     std::array<ModEnv, kModEnvs> env;
     std::vector<ModAssign> synth;                    // targets: SynthTarget
+    bool enabled = true;                             // false: every envelope is ignored when rendering (fast, static sound); the assignments stay
+    int quality = 1;                                 // effect modulation: 0 draft (4 renders), 1 normal (12), 2 fine (24) per modulated effect
     bool uses (int src) const;                       // not only synth: the effect slots are asked by the caller
     float amountFor (int target) const;              // sum of the amounts assigned to a synth target (for the knob rings)
 };

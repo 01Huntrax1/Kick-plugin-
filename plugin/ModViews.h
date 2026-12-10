@@ -62,8 +62,21 @@ public:
     void mouseUp (const juce::MouseEvent&) override { dragNode = dragDiamond = -1; repaint(); }
     void mouseMove (const juce::MouseEvent& e) override { hover = e.position; repaint(); }
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+    // tools (also used by the buttons of the panel)
+    static int numShapes();
+    static const char* shapeName (int);
+    void applyShape (int);
+    void stretch (float factor);            // scales all times
+    void copyEnv();
+    void pasteEnv();
+    bool hasClipboard() const;
+    void showMenu (juce::Point<float> at);
+    bool snap = true;                       // times and levels jump to a grid (hold Alt to move freely)
 
 private:
+    float snapTime (float ms, bool alt) const;
+    float snapLevel (float lv, bool alt) const;
     const kf::ModEnv& env() const { return proc.getPatch().slots[(size_t) layer].mod.env[(size_t) src]; }
     float viewMs() const;
     juce::Rectangle<float> graph() const { return getLocalBounds().toFloat().reduced (8.0f, 10.0f); }
@@ -116,8 +129,11 @@ private:
     juce::ComboBox layerBox;
     ModStrip strip;
     ModEnvEditor editor;
-    juce::ToggleButton loopBtn;
+    juce::ToggleButton loopBtn, snapBtn, modOnBtn;
+    juce::ComboBox qualityBox;
     juce::TextButton resetBtn { "RESET" }, clearBtn { "CLEAR ASSIGNMENTS" };
+    juce::TextButton shapesBtn { "SHAPES" }, copyBtn { "COPY" }, pasteBtn { "PASTE" }, slowBtn { "x 2" }, fastBtn { "/ 2" }, playBtn { "PLAY" };
+    int previewNote = -1;
     juce::Viewport view;
     juce::Component holder;
     std::vector<std::unique_ptr<Row>> rows;

@@ -3,6 +3,8 @@
 // common Mix / Trim controls. The meaning and the range of the knobs live in one place
 // (fxTypeInfo, mapping helpers, fxParamText) so the UI can stay generic.
 #include "KickCore.h"
+#include <atomic>
+#include <thread>
 #include "KickFxExtra.h"
 
 #include <algorithm>
@@ -492,7 +494,9 @@ void runModulated (const FxSlot& s, const ModBank& bank, std::vector<float>& buf
     }
     const bool heavy = s.type == FxType::Reverb || s.type == FxType::CloudSeed || s.type == FxType::Convolution
                        || s.type == FxType::Granular || s.type == FxType::Spectral || s.type == FxType::Warp || s.type == FxType::FilterTable;
-    const int maxAnchors = heavy ? 5 : 12;
+    static const int kAnchorsHeavy[3] = { 3, 5, 8 }, kAnchorsLight[3] = { 4, 12, 24 };
+    const int q = std::min (std::max (bank.quality, 0), 2);
+    const int maxAnchors = heavy ? kAnchorsHeavy[q] : kAnchorsLight[q];
     int K = 1;
     if (path.back() > 1e-4 && nb > 1) K = std::min (maxAnchors, 2 + (int) std::ceil (path.back() / 0.08));
     std::vector<size_t> anchor;      // block indices
@@ -511,14 +515,27 @@ void runModulated (const FxSlot& s, const ModBank& bank, std::vector<float>& buf
     }
     const size_t A = anchor.size();
     std::vector<std::vector<float>> renders (A);
-    for (size_t k = 0; k < A; ++k)
+    auto renderAnchor = [&] (size_t k)
     {
         FxSlot c = s;
         c.mods.clear();
         for (int j = 0; j < kFxParams; ++j) c.p[(size_t) j] = traj[(size_t) j][anchor[k]];
         renders[k] = buf;
         runEffect (c, renders[k], sr);
+    };
+    // the anchors do not depend on each other: they render on up to four threads
+    const unsigned hw = std::max (1u, std::min (4u, std::thread::hardware_concurrency()));
+    if (A >= 3 && hw > 1 && n > 4096)
+    {
+        std::atomic<size_t> next { 0 };
+        auto worker = [&] { for (size_t k; (k = next.fetch_add (1)) < A;) renderAnchor (k); };
+        std::vector<std::thread> pool;
+        for (unsigned t = 1; t < std::min<unsigned> (hw, (unsigned) A); ++t) pool.emplace_back (worker);
+        worker();
+        for (auto& th : pool) th.join();
     }
+    else
+        for (size_t k = 0; k < A; ++k) renderAnchor (k);
     outWet.assign (n, 0.0f);
     std::vector<double> pos (A);
     for (size_t k = 0; k < A; ++k) pos[k] = ((double) anchor[k] + 0.5) * (double) B;
@@ -555,6 +572,7 @@ void runModulated (const FxSlot& s, const ModBank& bank, std::vector<float>& buf
 void processRack (const Rack& rack, std::vector<float>& buf, double sr, const ModBank* bank)
 {
     if (buf.empty()) return;
+    if (bank != nullptr && ! bank->enabled) bank = nullptr;     // modulation switched off for this layer
     std::vector<float> wet, mixv, trimv;
     for (int i = 0; i < rack.count; ++i)
     {

@@ -616,6 +616,36 @@ int main()
         auto ln = layer; ln.wt.reset(); ln.wtName.clear();
         CHECK (finiteAll (kf::renderSlot (ln, sr)), "no table: the built-in table plays");
     }
+    {   // modulation switch and quality
+        auto base = kf::makeStylePatch (1, 4);
+        auto& L = base.slots[0];
+        L.rack = kf::Rack(); L.rack.add (kf::FxType::Distortion); L.rack.add (kf::FxType::Reverb);
+        const auto plain = kf::renderSlot (L, sr);
+        kf::modAssign (L.rack.slots[0].mods, 0, 0, 0.8f);
+        kf::modAssign (L.rack.slots[1].mods, 1, 1, 0.8f);
+        kf::modAssign (L.mod.synth, 0, kf::SynPitch, 0.5f);
+        L.mod.env[1].count = 3; L.mod.env[1].n[1] = { 120.0f, 0.2f, 0.0f }; L.mod.env[1].n[2] = { 400.0f, 1.0f, 0.0f };
+        const auto on = kf::renderSlot (L, sr);
+        const auto on2 = kf::renderSlot (L, sr);
+        CHECK (on == on2, "a modulated render is repeatable (anchors render on several threads)");
+        auto off = L; off.mod.enabled = false;
+        const auto offR = kf::renderSlot (off, sr);
+        double dOn = 0.0, dOff = 0.0;
+        for (size_t i = 0; i < std::min (plain.size(), on.size()); ++i) dOn += std::fabs (plain[i] - on[i]);
+        for (size_t i = 0; i < std::min (plain.size(), offR.size()); ++i) dOff += std::fabs (plain[i] - offR[i]);
+        CHECK (dOn > 5.0 && dOff < 1e-6, "switched off, the envelopes change nothing (%.1f / %.6f)", dOn, dOff);
+        for (int q = 0; q < 3; ++q)
+        {
+            auto lq = L; lq.mod.quality = q;
+            CHECK (finiteAll (kf::renderSlot (lq, sr)), "modulation quality %d renders", q);
+        }
+        auto pt = base; pt.slots[0].mod.enabled = false; pt.slots[0].mod.quality = 2;
+        kf::KickPatch back;
+        CHECK (kf::deserializePatch (kf::serializePatch (pt), back) && ! back.slots[0].mod.enabled && back.slots[0].mod.quality == 2, "switch and quality survive save and load");
+        kf::KickPatch dflt = kf::makeStylePatch (1, 4), back2;
+        kf::deserializePatch (kf::serializePatch (dflt), back2);
+        CHECK (back2.slots[0].mod.enabled && back2.slots[0].mod.quality == 1, "defaults are on / normal");
+    }
     {   // Filter Table effect
         namespace fx = kf::fxextra;
         const auto built = fx::ftBuiltinTable();

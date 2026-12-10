@@ -2111,22 +2111,20 @@ void curvePreset (int index, std::vector<float>& t)
 // ------------------------------------------------------------------ public --
 const FxTypeInfo& info (FxType t)
 {
-    static FxTypeInfo cache[kCount];
-    static bool built = false;
-    if (! built)
+    struct Cache { FxTypeInfo c[kCount]; Cache()
     {
         for (int i = 0; i < kCount; ++i)
         {
             const auto& x = kX[i];
-            auto& c = cache[i];
+            auto& c = this->c[i];
             c.name = x.name; c.category = x.category; c.numParams = x.n;
             for (int k = 0; k < kFxParams; ++k) c.paramNames[k] = x.p[k].name ? x.p[k].name : "";
             c.numModes = x.nm;
             for (int k = 0; k < 48; ++k) c.modeNames[k] = x.modes[k] ? x.modes[k] : "";
         }
-        built = true;
-    }
-    return cache[std::min (std::max ((int) t - kFirst, 0), kCount - 1)];
+    } };
+    static const Cache cache;   // thread safe: modulated effects render on several threads
+    return cache.c[std::min (std::max ((int) t - kFirst, 0), kCount - 1)];
 }
 
 std::string paramText (FxType t, int mode, int i, float n)

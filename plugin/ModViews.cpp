@@ -158,7 +158,7 @@ void ModStrip::mouseDrag (const juce::MouseEvent& e)
 
 // Click without dragging selects (checked on mouse up via onSelect)
 // ------------------------------------------------------------- ModEnvEditor --
-ModEnvEditor::ModEnvEditor (CetanuProcessor& p) : proc (p) {}
+ModEnvEditor::ModEnvEditor (CetanuProcessor& p) : proc (p) { setWantsKeyboardFocus (true); }
 
 float ModEnvEditor::viewMs() const
 {
@@ -198,6 +198,126 @@ void ModEnvEditor::edit (std::function<void (kf::ModEnv&)> fn, bool undoable)
 {
     const int l = layer, s = src;
     proc.edit ([l, s, fn] (kf::KickPatch& k) { fn (k.slots[(size_t) l].mod.env[(size_t) s]); }, undoable);
+}
+
+namespace
+{
+struct Shape { const char* name; bool loop; std::vector<kf::MsegNode> n; };
+const std::vector<Shape>& shapes()
+{
+    static const std::vector<Shape> v = {
+        { "Decay",            false, { { 0, 1, 0 }, { 300, 0, 0 } } },
+        { "Pluck",            false, { { 0, 1, 0.6f }, { 60, 0.3f, 0.4f }, { 320, 0, 0 } } },
+        { "Attack - decay",   false, { { 0, 0, 0 }, { 15, 1, 0 }, { 350, 0, 0 } } },
+        { "Swell",            false, { { 0, 0, 0 }, { 300, 1, 0.4f } } },
+        { "Hold - drop",      false, { { 0, 1, 0 }, { 150, 1, 0 }, { 170, 0, 0 }, { 300, 0, 0 } } },
+        { "Pulse",            false, { { 0, 1, 0 }, { 60, 1, 0 }, { 62, 0, 0 }, { 250, 0, 0 } } },
+        { "Bounce",           false, { { 0, 1, 0 }, { 80, 0, 0 }, { 130, 0.55f, 0 }, { 175, 0, 0 }, { 205, 0.22f, 0 }, { 230, 0, 0 } } },
+        { "Flat",             false, { { 0, 0.5f, 0 }, { 300, 0.5f, 0 } } },
+        { "Triangle (loop)",  true,  { { 0, 0, 0 }, { 100, 1, 0 }, { 200, 0, 0 } } },
+        { "Saw (loop)",       true,  { { 0, 1, 0 }, { 200, 0, 0 } } },
+        { "Square (loop)",    true,  { { 0, 1, 0 }, { 100, 1, 0 }, { 102, 0, 0 }, { 200, 0, 0 } } },
+        { "Steps (loop)",     true,  { { 0, 0, 0 }, { 50, 0, 0 }, { 52, 0.33f, 0 }, { 100, 0.33f, 0 }, { 102, 0.66f, 0 }, { 150, 0.66f, 0 }, { 152, 1, 0 }, { 200, 1, 0 } } },
+    };
+    return v;
+}
+kf::ModEnv g_clip;
+bool g_haveClip = false;
+}
+
+int ModEnvEditor::numShapes() { return (int) shapes().size(); }
+const char* ModEnvEditor::shapeName (int i) { return shapes()[(size_t) i].name; }
+
+void ModEnvEditor::applyShape (int i)
+{
+    if (i < 0 || i >= numShapes()) return;
+    const auto& sh = shapes()[(size_t) i];
+    edit ([&sh] (kf::ModEnv& m)
+    {
+        m.count = (int) sh.n.size(); m.loop = sh.loop;
+        for (size_t k = 0; k < sh.n.size(); ++k) m.n[k] = sh.n[k];
+    }, true);
+}
+
+void ModEnvEditor::stretch (float f)
+{
+    edit ([f] (kf::ModEnv& m) { for (int k = 1; k < m.count; ++k) m.n[(size_t) k].timeMs = juce::jlimit (0.0f, 20000.0f, m.n[(size_t) k].timeMs * f); }, true);
+}
+void ModEnvEditor::copyEnv() { g_clip = env(); g_haveClip = true; }
+bool ModEnvEditor::hasClipboard() const { return g_haveClip; }
+void ModEnvEditor::pasteEnv() { if (g_haveClip) { const auto c = g_clip; edit ([c] (kf::ModEnv& m) { m = c; }, true); } }
+
+float ModEnvEditor::snapTime (float ms, bool alt) const
+{
+    if (! snap || alt) return std::max (0.0f, ms);
+    float step = 50.0f;
+    while (viewMs() / step > 10.0f) step *= 2.0f;
+    const float q = std::max (1.0f, step / 5.0f);
+    return std::max (0.0f, std::round (ms / q) * q);
+}
+float ModEnvEditor::snapLevel (float lv, bool alt) const
+{
+    if (! snap || alt) return juce::jlimit (0.0f, 1.0f, lv);
+    return juce::jlimit (0.0f, 1.0f, std::round (lv * 20.0f) / 20.0f);
+}
+
+bool ModEnvEditor::keyPressed (const juce::KeyPress& k)
+{
+    const int n = hitNode (hover);
+    if ((k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) && n >= 0 && env().count > 2)
+    {
+        edit ([n] (kf::ModEnv& m) { for (int j = n; j + 1 < m.count; ++j) m.n[(size_t) j] = m.n[(size_t) j + 1]; --m.count; }, true);
+        return true;
+    }
+    if (k.getModifiers().isCommandDown() && k.getKeyCode() == 'C') { copyEnv(); return true; }
+    if (k.getModifiers().isCommandDown() && k.getKeyCode() == 'V') { pasteEnv(); return true; }
+    return false;
+}
+
+void ModEnvEditor::showMenu (juce::Point<float> at)
+{
+    const int n = hitNode (at), d = n < 0 ? hitDiamond (at) : -1;
+    const auto gr = graph();
+    const float t = juce::jmax (0.0f, (at.x - gr.getX()) / gr.getWidth() * viewMs());
+    const float lv = juce::jlimit (0.0f, 1.0f, (gr.getBottom() - at.y) / gr.getHeight());
+    juce::PopupMenu m;
+    if (n >= 0)
+    {
+        m.addItem (1, "Delete node", env().count > 2);
+        m.addItem (2, "Level 100 %"); m.addItem (3, "Level 50 %"); m.addItem (4, "Level 0 %");
+        m.addSeparator();
+    }
+    else if (d >= 0)
+    {
+        m.addItem (5, "Straight line");
+        m.addItem (6, "Fast start (bend up)"); m.addItem (7, "Slow start (bend down)");
+        m.addSeparator();
+    }
+    else m.addItem (8, "Add node here", env().count < kf::kModNodes);
+    juce::PopupMenu sh;
+    for (int i = 0; i < numShapes(); ++i) sh.addItem (100 + i, shapeName (i));
+    m.addSubMenu ("Shapes", sh);
+    m.addItem (20, "Slower (x 2)"); m.addItem (21, "Faster (/ 2)");
+    m.addItem (22, "Copy envelope"); m.addItem (23, "Paste envelope", g_haveClip);
+    juce::Component::SafePointer<ModEnvEditor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> ((int) at.x, (int) at.y, 1, 1))), [safe, n, d, t, lv] (int r)
+    {
+        if (safe == nullptr || r <= 0) return;
+        auto* me = safe.getComponent();
+        if (r == 1) me->edit ([n] (kf::ModEnv& e) { for (int j = n; j + 1 < e.count; ++j) e.n[(size_t) j] = e.n[(size_t) j + 1]; --e.count; }, true);
+        else if (r >= 2 && r <= 4) { const float v = r == 2 ? 1.0f : (r == 3 ? 0.5f : 0.0f); me->edit ([n, v] (kf::ModEnv& e) { if (n < e.count) e.n[(size_t) n].level = v; }, true); }
+        else if (r >= 5 && r <= 7)
+        {
+            const float c = r == 5 ? 0.0f : (r == 6 ? 0.6f : -0.6f);
+            me->edit ([d, c] (kf::ModEnv& e) { if (d < e.count) e.n[(size_t) d].curve = (e.n[(size_t) d].level >= e.n[(size_t) d - 1].level ? 1.0f : -1.0f) * c; }, true);
+        }
+        else if (r == 8) me->edit ([t, lv] (kf::ModEnv& e) { if (e.count < kf::kModNodes) { e.n[(size_t) e.count++] = { t, lv, 0.0f }; e.sort(); } }, true);
+        else if (r == 20) me->stretch (2.0f);
+        else if (r == 21) me->stretch (0.5f);
+        else if (r == 22) me->copyEnv();
+        else if (r == 23) me->pasteEnv();
+        else if (r >= 100) me->applyShape (r - 100);
+    });
 }
 
 void ModEnvEditor::paint (juce::Graphics& g)
@@ -271,6 +391,8 @@ void ModEnvEditor::paint (juce::Graphics& g)
 
 void ModEnvEditor::mouseDown (const juce::MouseEvent& e)
 {
+    grabKeyboardFocus();
+    if (e.mods.isPopupMenu()) { showMenu (e.position); return; }
     const auto p = e.position;
     dragNode = hitNode (p); dragDiamond = -1;
     if (dragNode < 0) dragDiamond = hitDiamond (p);
@@ -282,8 +404,8 @@ void ModEnvEditor::mouseDown (const juce::MouseEvent& e)
     }
     const auto gr = graph();
     if (! gr.expanded (4.0f).contains (p) || env().count >= kf::kModNodes) return;
-    const float t = juce::jlimit (0.0f, viewMs() * 1.2f, (p.x - gr.getX()) / gr.getWidth() * viewMs());
-    const float lv = juce::jlimit (0.0f, 1.0f, (gr.getBottom() - p.y) / gr.getHeight());
+    const float t = snapTime (juce::jlimit (0.0f, viewMs() * 1.2f, (p.x - gr.getX()) / gr.getWidth() * viewMs()), e.mods.isAltDown());
+    const float lv = snapLevel ((gr.getBottom() - p.y) / gr.getHeight(), e.mods.isAltDown());
     proc.checkpoint();
     edit ([t, lv] (kf::ModEnv& m) { m.n[(size_t) m.count++] = { t, lv, 0.0f }; m.sort(); }, false);
     dragNode = -1;
@@ -299,8 +421,8 @@ void ModEnvEditor::mouseDrag (const juce::MouseEvent& e)
         const auto& m = env();
         const float lo = i > 0 ? m.n[(size_t) i - 1].timeMs : 0.0f;
         const float hi = i + 1 < m.count ? m.n[(size_t) i + 1].timeMs : viewMs() * 1.5f;
-        const float t = juce::jlimit (lo, hi, (e.position.x - gr.getX()) / gr.getWidth() * viewMs());
-        const float lv = juce::jlimit (0.0f, 1.0f, (gr.getBottom() - e.position.y) / gr.getHeight());
+        const float t = i == 0 ? 0.0f : juce::jlimit (lo, hi, snapTime ((e.position.x - gr.getX()) / gr.getWidth() * viewMs(), e.mods.isAltDown()));
+        const float lv = snapLevel ((gr.getBottom() - e.position.y) / gr.getHeight(), e.mods.isAltDown());
         edit ([i, t, lv] (kf::ModEnv& k) { if (i < k.count) { k.n[(size_t) i].timeMs = t; k.n[(size_t) i].level = lv; } }, false);
     }
     else if (dragDiamond >= 0)
@@ -428,6 +550,52 @@ ModPanel::ModPanel (CetanuProcessor& p) : proc (p), editor (p)
     resetBtn.setTooltip ("Back to a falling line");
     resetBtn.onClick = [this] { const int e = env; editBank ([e] (kf::SlotParams& s) { s.mod.env[(size_t) e] = kf::ModEnv(); }); };
     addAndMakeVisible (resetBtn);
+    shapesBtn.setTooltip ("Start from a ready made shape: decay, pluck, swell, pulse, bounce, loops (triangle, saw, square, steps)");
+    shapesBtn.onClick = [this]
+    {
+        juce::PopupMenu m;
+        for (int i = 0; i < ModEnvEditor::numShapes(); ++i) m.addItem (i + 1, ModEnvEditor::shapeName (i));
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&shapesBtn), [this] (int r) { if (r > 0) { editor.applyShape (r - 1); refresh(); } });
+    };
+    copyBtn.setTooltip ("Copy this envelope (Ctrl/Cmd+C over the graph)");
+    copyBtn.onClick = [this] { editor.copyEnv(); };
+    pasteBtn.setTooltip ("Paste the copied envelope into this one - also from another layer (Ctrl/Cmd+V)");
+    pasteBtn.onClick = [this] { editor.pasteEnv(); refresh(); };
+    slowBtn.setTooltip ("Make the envelope twice as long");
+    slowBtn.onClick = [this] { editor.stretch (2.0f); };
+    fastBtn.setTooltip ("Make the envelope half as long");
+    fastBtn.onClick = [this] { editor.stretch (0.5f); };
+    snapBtn.setButtonText ("SNAP");
+    snapBtn.setToggleState (true, juce::dontSendNotification);
+    snapBtn.setTooltip ("Nodes jump to a grid in time and level. Hold Alt while dragging to move freely");
+    snapBtn.onClick = [this] { editor.snap = snapBtn.getToggleState(); };
+    playBtn.setTooltip ("Play the kick (hold)");
+    playBtn.onStateChange = [this]
+    {
+        const int note = (int) proc.apvts.getRawParameterValue ("root")->load();
+        if (playBtn.isDown() && previewNote < 0) { previewNote = note; proc.keyboardState.noteOn (1, note, 1.0f); }
+        else if (! playBtn.isDown() && previewNote >= 0) { proc.keyboardState.noteOff (1, previewNote, 0.0f); previewNote = -1; }
+    };
+    for (auto* b : { &shapesBtn, &copyBtn, &pasteBtn, &slowBtn, &fastBtn, &playBtn }) addAndMakeVisible (*b);
+    addAndMakeVisible (snapBtn);
+    modOnBtn.setButtonText ("MODULATION ON");
+    modOnBtn.setTooltip ("Off: this layer renders without any envelope (faster, static sound). The assignments are kept");
+    modOnBtn.onClick = [this]
+    {
+        if (updating) return;
+        const bool on = modOnBtn.getToggleState();
+        editBank ([on] (kf::SlotParams& s) { s.mod.enabled = on; });
+    };
+    addAndMakeVisible (modOnBtn);
+    qualityBox.addItem ("Draft (fast)", 1); qualityBox.addItem ("Normal", 2); qualityBox.addItem ("Fine (slow)", 3);
+    qualityBox.setTooltip ("How exactly modulated effects are rendered: the effect is rendered at 4 / 12 / 24 settings along the envelope. Synth modulation is always exact");
+    qualityBox.onChange = [this]
+    {
+        if (updating) return;
+        const int q = qualityBox.getSelectedId() - 1;
+        editBank ([q] (kf::SlotParams& s) { s.mod.quality = q; });
+    };
+    addAndMakeVisible (qualityBox);
     clearBtn.setTooltip ("Remove every assignment of this layer");
     clearBtn.onClick = [this]
     {
@@ -460,6 +628,9 @@ void ModPanel::refresh()
     strip.repaint();
     editor.setTarget (layer, env);
     loopBtn.setToggleState (proc.getPatch().slots[(size_t) layer].mod.env[(size_t) env].loop, juce::dontSendNotification);
+    modOnBtn.setToggleState (proc.getPatch().slots[(size_t) layer].mod.enabled, juce::dontSendNotification);
+    qualityBox.setSelectedId (proc.getPatch().slots[(size_t) layer].mod.quality + 1, juce::dontSendNotification);
+    qualityBox.setEnabled (proc.getPatch().slots[(size_t) layer].mod.enabled);
     rebuildRows();
     repaint();
 }
@@ -511,12 +682,26 @@ void ModPanel::resized()
     resetBtn.setBounds (top.removeFromRight (70)); top.removeFromRight (6);
     loopBtn.setBounds (top.removeFromRight (70)); top.removeFromRight (10);
     strip.setBounds (top.removeFromLeft (std::min (top.getWidth(), 380)));
-    e.removeFromTop (8);
+    e.removeFromTop (6);
+    auto tools = e.removeFromTop (26);
+    shapesBtn.setBounds (tools.removeFromLeft (84)); tools.removeFromLeft (6);
+    copyBtn.setBounds (tools.removeFromLeft (60)); tools.removeFromLeft (4);
+    pasteBtn.setBounds (tools.removeFromLeft (60)); tools.removeFromLeft (10);
+    fastBtn.setBounds (tools.removeFromLeft (44)); tools.removeFromLeft (4);
+    slowBtn.setBounds (tools.removeFromLeft (44)); tools.removeFromLeft (10);
+    snapBtn.setBounds (tools.removeFromLeft (70));
+    playBtn.setBounds (tools.removeFromRight (80));
+    e.removeFromTop (6);
+    e.removeFromBottom (18);          // the hint line
     editor.setBounds (e);
 
     auto l = listCard.reduced (12);
     l.removeFromTop (22);
     clearBtn.setBounds (l.removeFromBottom (26));
+    l.removeFromBottom (6);
+    auto qrow = l.removeFromBottom (26);
+    modOnBtn.setBounds (qrow.removeFromLeft (150)); qrow.removeFromLeft (8);
+    qualityBox.setBounds (qrow);
     l.removeFromBottom (6);
     view.setBounds (l);
     const int w = std::max (100, view.getWidth() - view.getScrollBarThickness());
@@ -529,6 +714,10 @@ void ModPanel::paint (juce::Graphics& g)
     using namespace theme;
     paintCard (g, editorCard.toFloat(), "Envelope " + juce::String (env + 1));
     paintCard (g, listCard.toFloat(), "Assignments of layer " + juce::String (layer + 1));
+    g.setColour (dim);
+    g.setFont (mono (9.0f));
+    g.drawText ("CLICK: ADD NODE   DRAG: MOVE   DRAG THE DIAMOND: BEND   DOUBLE CLICK OR DEL: REMOVE   RIGHT CLICK: MENU   ALT: FREE",
+                editorCard.getX() + 14, editorCard.getBottom() - 24, editorCard.getWidth() - 28, 12, juce::Justification::centredLeft);
     if (rows.empty())
     {
         g.setColour (dim);

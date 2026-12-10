@@ -480,7 +480,7 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
     const float harm = clampf (s.harmonic, 0.0f, 1.0f);
 
     // modulation: the values that the envelopes move are looked up every 16 samples
-    const bool modded = ! s.mod.synth.empty();
+    const bool modded = s.mod.enabled && ! s.mod.synth.empty();
     constexpr int kBlk = 16;
     float modSemis = 0.0f, modLevel = 1.0f;
     float curDrive = drive, curNoise = noiseMix, curHarm = harm, curA = a, curNorm = nzNorm, curDriveNorm = driveNorm;
@@ -1240,6 +1240,7 @@ std::string serializePatch (const KickPatch& p)
             for (int k = 0; k < m.count; ++k) o << " t" << k << "=" << m.n[(size_t) k].timeMs << " l" << k << "=" << m.n[(size_t) k].level << " c" << k << "=" << m.n[(size_t) k].curve;
             o << "\n";
         }
+        if (! bk.enabled || bk.quality != 1) o << "Q " << i << " on=" << bk.enabled << " q=" << bk.quality << "\n";
         for (const auto& a : bk.synth) o << "y " << i << " src=" << a.src << " par=" << a.param << " amt=" << a.amount << "\n";
         const auto& rk = p.slots[(size_t) i].rack;
         for (int j = 0; j < rk.count; ++j)
@@ -1328,7 +1329,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
         if (kind.empty()) continue;
         int idx = 0;
         int idx2 = 0;
-        if (kind == "s" || kind == "e" || kind == "y") ls >> idx;
+        if (kind == "s" || kind == "e" || kind == "y" || kind == "Q") ls >> idx;
         if (kind == "r" || kind == "m" || kind == "M" || kind == "a") ls >> idx >> idx2;
         if (kind == "R") ls >> idx2;
         ModAssign pendingMod;
@@ -1404,6 +1405,11 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 if (k == "src") pendingMod.src = std::min (std::max (iv, 0), kModEnvs - 1);
                 else if (k == "par") pendingMod.param = std::min (std::max (iv, 0), 7);
                 else if (k == "amt") pendingMod.amount = clampf ((float) d, -1.0f, 1.0f);
+            }
+            else if (kind == "Q" && idx >= 0 && idx < kMaxSlots)
+            {
+                if (k == "on") r.slots[(size_t) idx].mod.enabled = iv != 0;
+                else if (k == "q") r.slots[(size_t) idx].mod.quality = std::min (std::max (iv, 0), 2);
             }
             else if (kind == "M" && idx >= 0 && idx < kMaxSlots && idx2 >= 0 && idx2 < kModEnvs)
             {
