@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "KickWt.h"
 #include "PluginFactory.h"
 #include "PluginEditor.h"
 
@@ -487,6 +488,7 @@ void retarget (std::array<kf::SlotParams, kf::kMaxSlots>& slots, std::array<std:
     for (auto& s : slots)
     {
         if (s.isSample && s.sampleName == from.toStdString()) s.sampleName = to.toStdString();
+        if (s.wtName == from.toStdString()) s.wtName = to.toStdString();
         for (int j = 0; j < s.rack.count; ++j) if (s.rack.slots[(size_t) j].irName == from.toStdString()) s.rack.slots[(size_t) j].irName = to.toStdString();
     }
     for (auto& row : cells) for (auto& c : row) if (c == from) c = to;
@@ -643,6 +645,63 @@ bool CetanuProcessor::loadFileIntoSlot (int slot, const juce::File& file)
 {
     const auto name = importToVault (file);
     return name.isNotEmpty() && loadVaultFileIntoSlot (slot, name);
+}
+
+bool CetanuProcessor::setSlotWavetable (int slot, const juce::String& vaultName)
+{
+    if (slot < 0 || slot >= kf::kMaxSlots) return false;
+    std::shared_ptr<const kf::SampleData> data;
+    if (vaultName.isNotEmpty())
+    {
+        data = getVaultSample (vaultName);
+        if (data == nullptr || data->mono.size() < 64) return false;
+    }
+    const int fs = data != nullptr ? kf::wtAutoFrameSizeIndex (data->mono.size()) : 3;
+    edit ([&] (kf::KickPatch& p)
+    {
+        auto& s = p.slots[(size_t) slot];
+        if (s.source != kf::SynthSource::Wavetable || s.isSample) { kf::applySourceDefaults (s, kf::SynthSource::Wavetable); }
+        s.isSample = false; s.active = true;
+        s.wtName = vaultName.toStdString();
+        s.wt = data;
+        s.wtFrameSize = fs;
+        s.wtPos = 0.0f;
+    });
+    return true;
+}
+
+void CetanuProcessor::setSlotWavetableFrames (int slot, const std::vector<std::vector<float>>& frames, bool checkpointFirst)
+{
+    if (slot < 0 || slot >= kf::kMaxSlots || frames.empty()) return;
+    auto data = kf::wtToSample (frames);
+    edit ([&] (kf::KickPatch& p)
+    {
+        auto& s = p.slots[(size_t) slot];
+        if (s.source != kf::SynthSource::Wavetable || s.isSample) kf::applySourceDefaults (s, kf::SynthSource::Wavetable);
+        s.isSample = false; s.active = true;
+        s.wtName = "edited table";   // not a vault file (yet): the frames travel in the project
+        s.wt = data;
+        s.wtFrameSize = 3;
+    }, checkpointFirst);
+}
+
+juce::String CetanuProcessor::saveSlotWavetableToVault (int slot, const juce::String& label)
+{
+    if (slot < 0 || slot >= kf::kMaxSlots) return {};
+    const auto& s = patch.slots[(size_t) slot];
+    if (s.wt == nullptr || s.wt->mono.empty()) return {};
+    auto name = juce::File::createLegalFileName (label.trim());
+    if (name.isEmpty()) name = "My table";
+    auto dir = getSamplesFolder().getChildFile ("Wavetables").getChildFile ("User");
+    dir.createDirectory();
+    auto f = dir.getChildFile (name + ".wav");
+    for (int i = 2; f.existsAsFile() && i < 1000; ++i) f = dir.getChildFile (name + " " + juce::String (i) + ".wav");
+    if (! kf::writeWav24 (f.getFullPathName().toStdString(), s.wt->mono, s.wt->rate)) return {};
+    const auto id = "samples/Wavetables/User/" + f.getFileName();
+    const auto data = s.wt;
+    sampleCache[id.toStdString()] = data;
+    edit ([&] (kf::KickPatch& p) { p.slots[(size_t) slot].wtName = id.toStdString(); }, false);
+    return id;
 }
 
 static bool synthUntouched (const kf::SlotParams& s) { return juce::exactlyEqual (s.f0, kf::SlotParams().f0) && s.seed == 1; }

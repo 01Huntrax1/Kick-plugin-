@@ -123,6 +123,35 @@ int main (int argc, char** argv)
             p.edit ([] (kf::KickPatch& k) { kf::applySourceDefaults (k.slots[0], kf::SynthSource::K909); });
             ed->showPageForTest (3); shot ("mod_synth");
             ed->showPageForTest (4); shot ("mod_page");
+            {   // wavetable source: a factory table from the vault, warps, a modulated position, the editor
+                juce::String tableId;
+                for (auto& r : p.listVault()) if (r.id.containsIgnoreCase ("Wavetables/Factory/") && r.id.endsWithIgnoreCase (".wav")) { tableId = r.id; break; }
+                CHECK (tableId.isNotEmpty(), "there are factory wavetables in the vault");
+                if (tableId.isNotEmpty())
+                {
+                    CHECK (p.setSlotWavetable (0, tableId), "a vault file becomes the table of a layer");
+                    const auto& L = p.getPatch().slots[0];
+                    CHECK (L.source == kf::SynthSource::Wavetable && L.wt != nullptr && L.wtName == tableId.toStdString(), "the layer uses the table");
+                    CHECK (L.wt->mono.size() >= 2048, "the table has frames");
+                    p.edit ([] (kf::KickPatch& k) { auto& s = k.slots[0]; s.wtMode[0] = 3; s.wtAmt[0] = 0.6f; s.wtMode[1] = 8; s.wtAmt[1] = 0.4f; s.wtUni = 3; s.wtPos = 0.35f;
+                                                    kf::modAssign (s.mod.synth, 2, kf::SynWtPos, 0.5f); });
+                    { const auto r = kf::renderSlot (p.getPatch().slots[0], 44100.0); bool ok = r.size() > 1000; for (float v : r) ok = ok && std::isfinite (v); CHECK (ok, "the wavetable layer renders"); }
+                    ed->showPageForTest (3); shot ("wt_synth");
+                    ed->openWtEditorForTest (0); shot ("wt_editor");
+                    // an edited table is kept in the project and can be written to the vault
+                    auto frames = kf::wtFramesFromFile (p.getPatch().slots[0].wt->mono, p.getPatch().slots[0].wtFrameSize);
+                    for (auto& v : frames[0]) v = -v;
+                    p.setSlotWavetableFrames (0, frames);
+                    CHECK (p.getPatch().slots[0].wtName == "edited table", "an edited table is not a vault file yet");
+                    const auto id = p.saveSlotWavetableToVault (0, "Demo table");
+                    CHECK (id.isNotEmpty() && p.getPatch().slots[0].wtName == id.toStdString(), "the edited table was written to the vault");
+                    kf::KickPatch back;
+                    CHECK (kf::deserializePatch (kf::serializePatch (p.getPatch()), back), "patch with a vault table loads");
+                    CHECK (back.slots[0].wtName == id.toStdString() && p.getVaultSample (id) != nullptr && p.getVaultSample (id)->mono.size() == p.getPatch().slots[0].wt->mono.size(), "the table is found again by its name");
+                    p.deleteVaultFile (id);
+                    ed->showPageForTest (3);
+                }
+            }
             ed->showPageForTest (2);
         }
         ed->showRackForTest (0);

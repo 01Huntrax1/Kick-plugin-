@@ -119,6 +119,13 @@ public:
     bool loadVaultFileIntoSlot (int slot, const juce::String& vaultName);
     // Convolution impulse response from the Sound Vault: layer -1 = the master rack, an empty name clears it; switches the effect to User IR
     bool setRackIr (int layer, int fxIndex, const juce::String& vaultName);
+    // Wavetable source: load a vault file as the table of a layer (switches the layer to the Wavetable model);
+    // an empty name goes back to the built-in table.
+    bool setSlotWavetable (int slot, const juce::String& vaultName);
+    // The table of a layer was edited: keep these frames (stored in the project, not yet a vault file)
+    void setSlotWavetableFrames (int slot, const std::vector<std::vector<float>>& frames, bool checkpointFirst = true);
+    // Write the table of a layer into the vault (Samples/Wavetables/User/<label>.wav) and point the layer at that file; returns its vault id
+    juce::String saveSlotWavetableToVault (int slot, const juce::String& label);
     bool loadFileIntoSlot (int slot, const juce::File& file);    // imports to the vault first
     void clearSlot (int slot);
     bool setSlotSource (int slot, bool sample);                   // false = wanted a sample but the layer has none yet

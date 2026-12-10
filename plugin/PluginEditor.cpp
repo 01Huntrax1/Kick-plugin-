@@ -1077,7 +1077,7 @@ SynthPanel::SynthPanel (CetanuProcessor& p) : proc (p)
     };
     addAndMakeVisible (sourceBox);
     for (int i = 0; i < kf::kNumSynthSources; ++i)
-        if (i != (int) kf::SynthSource::Wavetable) modelBox.addItem (kf::synthSourceName ((kf::SynthSource) i), i + 1);
+        modelBox.addItem (kf::synthSourceName ((kf::SynthSource) i), i + 1);
     modelBox.setTooltip ("What the synth layer is built from: the classic sine kick or a complete kick model (the knobs below keep their meaning)");
     modelBox.onChange = [this]
     {
@@ -1109,6 +1109,76 @@ SynthPanel::SynthPanel (CetanuProcessor& p) : proc (p)
     wireMod (knobs[8], kf::SynHarmonic);
     wireMod (knobs[10], kf::SynPitch);
     wireMod (knobs[11], kf::SynLevel);
+    // ---- wavetable section
+    const char* wtNames[8] = { "TABLE POS", "WARP 1", "WARP 2", "WARP 3", "TONE", "UNISON", "DETUNE", "BLEND" };
+    addKnob (wtKnobs[0], wtNames[0], 0.0, 1.0, 0.001, "", [] (kf::SlotParams& q, float v) { q.wtPos = v; });
+    addKnob (wtKnobs[1], wtNames[1], 0.0, 1.0, 0.001, "", [] (kf::SlotParams& q, float v) { q.wtAmt[0] = v; });
+    addKnob (wtKnobs[2], wtNames[2], 0.0, 1.0, 0.001, "", [] (kf::SlotParams& q, float v) { q.wtAmt[1] = v; });
+    addKnob (wtKnobs[3], wtNames[3], 0.0, 1.0, 0.001, "", [] (kf::SlotParams& q, float v) { q.wtAmt[2] = v; });
+    addKnob (wtKnobs[4], wtNames[4], 0.0, 1.0, 0.001, "", [] (kf::SlotParams& q, float v) { q.wtTone = v; });
+    addKnob (wtKnobs[5], wtNames[5], 1.0, 7.0, 1.0, "", [] (kf::SlotParams& q, float v) { q.wtUni = (int) std::lround (v); });
+    addKnob (wtKnobs[6], wtNames[6], 0.0, 1.0, 0.001, "", [] (kf::SlotParams& q, float v) { q.wtDetune = v; });
+    addKnob (wtKnobs[7], wtNames[7], 0.0, 1.0, 0.001, "", [] (kf::SlotParams& q, float v) { q.wtBlend = v; });
+    wireMod (wtKnobs[0], kf::SynWtPos);
+    wireMod (wtKnobs[1], kf::SynWarp1);
+    wireMod (wtKnobs[2], kf::SynWarp2);
+    wireMod (wtKnobs[3], kf::SynWarp3);
+    for (int i = 0; i < kf::kWtWarpModes; ++i) for (auto& c : wtWarp) c.addItem (i == 0 ? juce::String ("Warp off") : juce::String (kf::wtWarpName (i)), i + 1);
+    for (int w = 0; w < 3; ++w)
+    {
+        wtWarp[w].setTooltip ("Warp " + juce::String (w + 1) + ": bend, mirror, fold or sync the table (the amount is the knob below)");
+        wtWarp[w].onChange = [this, w]
+        {
+            if (updating) return;
+            const int m = wtWarp[w].getSelectedId() - 1, sl = slot;
+            proc.edit ([sl, w, m] (kf::KickPatch& p) { p.slots[(size_t) sl].wtMode[w] = m; });
+        };
+        addAndMakeVisible (wtWarp[w]);
+    }
+    for (int i = 0; i < 3; ++i) wtMorph.addItem (kf::wtMorphName (i), i + 1);
+    wtMorph.setTooltip ("How the sound moves between two frames of the table");
+    wtMorph.onChange = [this] { if (updating) return; const int m = wtMorph.getSelectedId() - 1, sl = slot; proc.edit ([sl, m] (kf::KickPatch& p) { p.slots[(size_t) sl].wtMorph = m; }); };
+    addAndMakeVisible (wtMorph);
+    for (int i = 0; i < kf::kWtFrameSizeCount; ++i) wtFrame.addItem ("Frame " + juce::String (kf::kWtFrameSizes[i]), i + 1);
+    wtFrame.setTooltip ("How many samples of the file make one frame of the table");
+    wtFrame.onChange = [this] { if (updating) return; const int m = wtFrame.getSelectedId() - 1, sl = slot; proc.edit ([sl, m] (kf::KickPatch& p) { p.slots[(size_t) sl].wtFrameSize = m; }); };
+    addAndMakeVisible (wtFrame);
+    wtNameLabel.setFont (theme::condensed (13.0f));
+    wtNameLabel.setColour (juce::Label::textColourId, theme::ink);
+    addAndMakeVisible (wtNameLabel);
+    for (auto* b : { &wtVaultBtn, &wtEditBtn, &wtSaveBtn }) addAndMakeVisible (*b);
+    wtVaultBtn.setTooltip ("Pick a wavetable (any wav file) from the Sound Vault - the factory tables are in Wavetables/Factory");
+    wtVaultBtn.onClick = [this]
+    {
+        if (! openVaultPick) return;
+        const int sl = slot;
+        openVaultPick ([this, sl] (const juce::String& id) { return proc.setSlotWavetable (sl, id); });
+    };
+    wtEditBtn.setTooltip ("Open the wavetable editor: draw, harmonics, spectral tools, razor");
+    wtEditBtn.onClick = [this] { if (openWtEditor) openWtEditor (slot); };
+    wtPreview.onOpen = [this] { if (openWtEditor) openWtEditor (slot); };
+    wtSaveBtn.setTooltip ("Keep this table as a wav file in the Sound Vault (Wavetables/User), so presets can find it");
+    wtSaveBtn.onClick = [this]
+    {
+        prompt = std::make_unique<juce::AlertWindow> ("Save wavetable", "Name of the table", juce::MessageBoxIconType::NoIcon);
+        prompt->addTextEditor ("n", "My table");
+        prompt->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        prompt->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        prompt->enterModalState (true, juce::ModalCallbackFunction::create ([this] (int r)
+        {
+            if (r == 1 && prompt != nullptr) { proc.saveSlotWavetableToVault (slot, prompt->getTextEditorContents ("n")); refresh(); }
+            prompt.reset();
+        }), false);
+    };
+    wtPreview.onPos = [this] (float v)
+    {
+        const int sl = slot;
+        proc.edit ([sl, v] (kf::KickPatch& p) { p.slots[(size_t) sl].wtPos = v; }, false);
+        const juce::ScopedValueSetter<bool> guard (updating, true);
+        wtKnobs[0].s.setValue (v, juce::dontSendNotification);
+    };
+    addAndMakeVisible (wtPreview);
+
     modStrip.isUsed = [this] (int src)
     {
         const auto& sl = proc.getPatch().slots[(size_t) slot];
@@ -1251,7 +1321,27 @@ void SynthPanel::refresh()
         knobs[i].s.setAlpha (ai); knobs[i].l.setAlpha (ai);
         knobs[i].s.repaint();
     }
+    const bool wtOn = wtShown();
+    wtPreview.setTable (s.wt, s.wtFrameSize);
+    wtPreview.setPos (s.wtPos);
+    const float wv[8] = { s.wtPos, s.wtAmt[0], s.wtAmt[1], s.wtAmt[2], s.wtTone, (float) s.wtUni, s.wtDetune, s.wtBlend };
+    for (size_t i = 0; i < wtKnobs.size(); ++i) { wtKnobs[i].s.setValue (wv[i], juce::dontSendNotification); wtKnobs[i].s.repaint(); }
+    for (int w = 0; w < 3; ++w) wtWarp[w].setSelectedId (s.wtMode[w] + 1, juce::dontSendNotification);
+    wtMorph.setSelectedId (s.wtMorph + 1, juce::dontSendNotification);
+    wtFrame.setSelectedId (s.wtFrameSize + 1, juce::dontSendNotification);
+    wtNameLabel.setText (s.wtName.empty() ? juce::String ("built-in table (sine - triangle - saw - square)") : juce::String (s.wtName).fromLastOccurrenceOf ("/", false, false), juce::dontSendNotification);
+    wtSaveBtn.setEnabled (s.wt != nullptr && s.wtName.find ('/') == std::string::npos);   // already a vault file: nothing to save
+    for (auto* c : std::initializer_list<juce::Component*> { &wtMorph, &wtWarp[0], &wtWarp[1], &wtWarp[2], &wtFrame, &wtNameLabel, &wtVaultBtn, &wtEditBtn, &wtSaveBtn, &wtPreview })
+        c->setVisible (wtOn);
+    for (auto& k : wtKnobs) { k.s.setVisible (wtOn); k.l.setVisible (wtOn); }
+    resized();
     repaint();
+}
+
+bool SynthPanel::wtShown() const
+{
+    const auto& s = proc.getPatch().slots[(size_t) slot];
+    return ! s.isSample && s.source == kf::SynthSource::Wavetable;
 }
 
 void SynthPanel::resized()
@@ -1282,9 +1372,11 @@ void SynthPanel::resized()
     layerBox.setBounds (hdr.removeFromRight (110)); hdr.removeFromRight (8);
     modelBox.setBounds (hdr.removeFromRight (150));
     e.removeFromTop (24);
+    const bool wtOn = wtShown();
+    const int rowHeight = wtOn ? 84 : 128;
     for (int row = 0; row < 3; ++row)
     {
-        auto r = e.removeFromTop (128);
+        auto r = e.removeFromTop (rowHeight);
         const int kw = r.getWidth() / 5;
         for (int i = 0; i < 5; ++i)
         {
@@ -1298,7 +1390,34 @@ void SynthPanel::resized()
             k.l.setBounds (cell.removeFromTop (14));
             k.s.setBounds (cell);
         }
-        e.removeFromTop (8);
+        e.removeFromTop (wtOn ? 4 : 8);
+    }
+    if (wtOn)
+    {
+        e.removeFromTop (22);   // title of the section, painted in paint()
+        auto top = e.removeFromTop (26);
+        wtVaultBtn.setBounds (top.removeFromLeft (150)); top.removeFromLeft (4);
+        wtEditBtn.setBounds (top.removeFromLeft (110)); top.removeFromLeft (4);
+        wtSaveBtn.setBounds (top.removeFromLeft (130)); top.removeFromLeft (8);
+        wtFrame.setBounds (top.removeFromRight (96)); top.removeFromRight (6);
+        wtNameLabel.setBounds (top);
+        e.removeFromTop (6);
+        wtPreview.setBounds (e.removeFromLeft (200).withHeight (std::min (e.getHeight() - 4, 140)));
+        e.removeFromLeft (10);
+        auto combos = e.removeFromTop (24);
+        const int cw = combos.getWidth() / 4;
+        for (int w = 0; w < 3; ++w) { wtWarp[w].setBounds (combos.removeFromLeft (cw).reduced (2, 0)); }
+        wtMorph.setBounds (combos.reduced (2, 0));
+        e.removeFromTop (4);
+        const int kw = e.getWidth() / 8;
+        auto r = e.removeFromTop (std::min (110, e.getHeight()));
+        for (int i = 0; i < 8; ++i)
+        {
+            auto cell = r.removeFromLeft (kw);
+            auto& k = wtKnobs[(size_t) i];
+            k.l.setBounds (cell.removeFromTop (13));
+            k.s.setBounds (cell);
+        }
     }
 }
 
@@ -1308,6 +1427,14 @@ void SynthPanel::paint (juce::Graphics& g)
     paintCard (g, listCard.toFloat(), "Synth sounds");
     const auto& s = proc.getPatch().slots[(size_t) slot];
     paintCard (g, editCard.toFloat(), "Layer " + juce::String (slot + 1) + " synth  -  " + juce::String (kf::roleName (s.role)));
+    if (wtShown())
+    {
+        g.setColour (orange);
+        g.setFont (condensed (12.0f).withExtraKerningFactor (0.1f));
+        g.drawText ("WAVETABLE", wtVaultBtn.getX(), wtVaultBtn.getY() - 20, 200, 16, juce::Justification::centredLeft);
+        g.setColour (line);
+        g.drawHorizontalLine (wtVaultBtn.getY() - 4, (float) wtVaultBtn.getX(), (float) wtFrame.getRight());
+    }
     if (s.isSample)
     {
         g.setColour (orange);
@@ -2288,6 +2415,15 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     modPage.addAndMakeVisible (*modPanel);
     auto openMod = [this] (int layerIdx, int env) { modPanel->setLayer (layerIdx); modPanel->selectEnv (env); showPage (4); };
     synthPanel->openMod = openMod;
+    synthPanel->openVaultPick = [this] (std::function<bool (const juce::String&)> pickFn) { openOverlay (kfui::ManagerOverlay::Vault, 0, std::move (pickFn)); };
+    synthPanel->openWtEditor = [this] (int layer) { openWtEditor (layer); };
+    addChildComponent (wtEditor);
+    wtEditor.onCommit = [this] (const std::vector<std::vector<float>>& frames) { proc.setSlotWavetableFrames (wtEditorSlot, frames); };
+    wtEditor.onSave = [this] (const juce::String& label)
+    {
+        proc.saveSlotWavetableToVault (wtEditorSlot, label);   // the layer now points at the vault file
+    };
+    wtEditor.onClose = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<CetanuEditor> (this)] { if (safe != nullptr) safe->refreshFromPatch(); }); };
 
     // ---- fx page: rack selector (master chain / one rack per layer), then the chosen rack
     fxPage.addAndMakeVisible (masterFx);
@@ -2405,6 +2541,16 @@ void CetanuEditor::openOverlay (kfui::ManagerOverlay::Kind kind, int targetSlot,
     addAndMakeVisible (*overlay);
     overlay->setBounds (getLocalBounds());
     overlay->toFront (true);
+}
+
+void CetanuEditor::openWtEditor (int slot)
+{
+    wtEditorSlot = juce::jlimit (0, kf::kMaxSlots - 1, slot);
+    const auto& sp = proc.getPatch().slots[(size_t) wtEditorSlot];
+    auto frames = sp.wt != nullptr && ! sp.wt->mono.empty() ? kf::wtFramesFromFile (sp.wt->mono, sp.wtFrameSize) : kf::wtDefaultFrames();
+    wtEditor.setBounds (getLocalBounds());
+    wtEditor.open (frames, juce::String (sp.wtName));
+    wtEditor.toFront (true);
 }
 
 void CetanuEditor::closeOverlay()
@@ -2661,4 +2807,5 @@ void CetanuEditor::resized()
     }
 
     if (overlay != nullptr) overlay->setBounds (getLocalBounds());
+    wtEditor.setBounds (getLocalBounds());
 }

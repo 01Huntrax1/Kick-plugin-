@@ -3,6 +3,8 @@
 #include "PluginProcessor.h"
 #include "FxViews.h"
 #include "ModViews.h"
+#include "WtView.h"
+#include "WtEditor.h"
 #include "njo/NjoTheme.h"
 
 #include <array>
@@ -251,6 +253,8 @@ public:
     void resized() override;
     void selectForTest (int row) { list.selectRow (row); }
     std::function<void (int layer, int env)> openMod;
+    std::function<void (std::function<bool (const juce::String&)>)> openVaultPick;   // asks the editor to show the Sound Vault (tables folder); the callback gets the picked file
+    std::function<void (int layer)> openWtEditor;
 
 private:
     struct Item { juce::String category, name; bool user = false; int factoryIndex = -1; };
@@ -276,6 +280,13 @@ private:
     juce::ToggleButton autoPlay;
     std::array<Knob, 12> knobs;
     ModStrip modStrip;
+    // wavetable section (visible while the layer uses the Wavetable model)
+    std::array<Knob, 8> wtKnobs;                     // TABLE POS, WARP 1-3 amounts, TONE, UNISON, DETUNE, BLEND
+    juce::ComboBox wtMorph, wtWarp[3], wtFrame;
+    juce::TextButton wtVaultBtn { "TABLE FROM VAULT..." }, wtEditBtn { "EDIT TABLE..." }, wtSaveBtn { "SAVE TO VAULT..." };
+    juce::Label wtNameLabel;
+    WtPreview wtPreview;
+    bool wtShown() const;
     juce::Rectangle<int> listCard, editCard;
     std::unique_ptr<juce::AlertWindow> prompt;
 };
@@ -402,6 +413,7 @@ public:
     void showPageForTest (int pg) { showPage (pg); }
     void overlayFolderForTest (const juce::String& rel) { if (overlay != nullptr) overlay->showFolderForTest (rel); }
     void synthSelectForTest (int row) { synthPanel->selectForTest (row); }
+    void openWtEditorForTest (int slot) { openWtEditor (slot); }
     void samplerSlotForTest (int slot) { sampler->setSlot (slot); }
     void showRackForTest (int item) { rackBox.setSelectedId (item + 1, juce::sendNotificationSync); }
     void openOverlayForTest (int kind) { openOverlay (kind == 0 ? kfui::ManagerOverlay::Bank : kfui::ManagerOverlay::Vault, -1); }
@@ -421,6 +433,7 @@ private:
     void addKnob (Knob&, const juce::String& name, const juce::String& paramId, juce::Component& parent);
     void addToggle (juce::ToggleButton&, std::unique_ptr<kfui::ButtonAtt>&, const juce::String& text,
                     const juce::String& paramId, juce::Component& parent);
+    void openWtEditor (int slot);
     void openOverlay (kfui::ManagerOverlay::Kind, int targetSlot, std::function<bool (const juce::String&)> pick = nullptr);
     void closeOverlay();
     void savePreset();
@@ -480,6 +493,8 @@ private:
     juce::MidiKeyboardComponent keyboard;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<kfui::ManagerOverlay> overlay;
+    kfui::WtEditor wtEditor;
+    int wtEditorSlot = 0;
     bool playing = false;
     bool refreshing = false;
 
