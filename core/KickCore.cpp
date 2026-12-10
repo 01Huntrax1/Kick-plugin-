@@ -1,5 +1,6 @@
 #include "KickCore.h"
 #include "KickFxExtra.h"
+#include "KickWt.h"
 
 #include <algorithm>
 #include <cmath>
@@ -207,6 +208,7 @@ void rollSlotFromSpec (SlotParams& s, Role role, const RoleSpec& sp, Rng& rng, b
     s.ampMseg = old.ampMseg; s.pitchMseg = old.pitchMseg;
     s.mod = old.mod;
     s.sampleName = old.sampleName; s.sample = old.sample;
+    s.wtName = old.wtName; s.wt = old.wt; s.wtFrameSize = old.wtFrameSize;
     s.sampleStart = old.sampleStart; s.sampleEnd = old.sampleEnd;
     s.active = true;
     s.role = role;
@@ -321,6 +323,7 @@ static void resetSynthSlot (SlotParams& s)
     s = SlotParams();
     s.mute = keep.mute; s.solo = keep.solo;
     s.sampleName = keep.sampleName; s.sample = keep.sample;
+    s.wtName = keep.wtName; s.wt = keep.wt; s.wtFrameSize = keep.wtFrameSize;
     s.sampleStart = keep.sampleStart; s.sampleEnd = keep.sampleEnd;
     s.rack = keep.rack;
     s.ampMseg = keep.ampMseg; s.pitchMseg = keep.pitchMseg;
@@ -482,8 +485,20 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
     float modSemis = 0.0f, modLevel = 1.0f;
     float curDrive = drive, curNoise = noiseMix, curHarm = harm, curA = a, curNorm = nzNorm, curDriveNorm = driveNorm;
 
-    const SynthSource model = s.source == SynthSource::Wavetable ? SynthSource::Classic : s.source;   // the wavetable source follows below
+    const bool isWt = s.source == SynthSource::Wavetable;
+    const SynthSource model = isWt ? SynthSource::Classic : s.source;
     const bool classic = model == SynthSource::Classic;
+    std::unique_ptr<WtOsc> wtOsc;
+    float wtPos = clampf (s.wtPos, 0.0f, 1.0f), wtAmt[3] = { clampf (s.wtAmt[0], 0.0f, 1.0f), clampf (s.wtAmt[1], 0.0f, 1.0f), clampf (s.wtAmt[2], 0.0f, 1.0f) };
+    float curPos = wtPos, curAmt[3] = { wtAmt[0], wtAmt[1], wtAmt[2] };
+    if (isWt)
+    {
+        WtParams wp;
+        wp.morph = std::min (std::max (s.wtMorph, 0), 2);
+        wp.tone = s.wtTone; wp.uni = s.wtUni; wp.detune = s.wtDetune; wp.blend = s.wtBlend;
+        for (int w = 0; w < 3; ++w) wp.mode[w] = std::min (std::max (s.wtMode[w], 0), kWtWarpModes - 1);
+        wtOsc = std::make_unique<WtOsc> (wtPrepare (s.wt, s.wtFrameSize), wp, s.startPhase);
+    }
     // click / beater length per model (the NOISE knob is the amount of that click for every model but Classic, where it is a noise tail)
     float clickTc = 0.004f;
     switch (model)
@@ -521,6 +536,8 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
             curA = 0.03f + 0.95f * col * col;
             curNorm = 1.0f / std::sqrt (curA / (2.0f - curA));
             modLevel = std::max (0.0f, 1.0f + add[SynLevel] * (add[SynLevel] > 0.0f ? 3.0f : 1.0f));
+            curPos = clampf (wtPos + add[SynWtPos], 0.0f, 1.0f);
+            for (int w = 0; w < 3; ++w) curAmt[w] = clampf (wtAmt[w] + add[SynWarp1 + w], 0.0f, 1.0f);
         }
         const double eDecay = std::exp (-t / tcDecay);
         double sweepShape = std::exp (-t / tcSweep);
@@ -578,6 +595,7 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
                 break;
             }
             default:
+                if (wtOsc) { x = wtOsc->step (sr, f, curPos, curAmt); break; }
                 x = (float) std::sin (ph);
                 if (curHarm > 0.0f) x += curHarm * (float) std::sin (2.0 * ph + 0.5);
                 break;
@@ -1193,7 +1211,9 @@ std::string serializePatch (const KickPatch& p)
         o << "s " << i << " active=" << s.active << " role=" << (int) s.role << " seed=" << s.seed
           << " f0=" << s.f0 << " f1=" << s.f1 << " sweep=" << s.sweepMs << " atk=" << s.attackMs
           << " dec=" << s.decayMs << " drv=" << s.drive << " noise=" << s.noise
-          << " ssrc=" << (int) s.source << " color=" << s.noiseColor << " harm=" << s.harmonic << " sph=" << s.startPhase
+          << " ssrc=" << (int) s.source << " wtn=" << encodeToken (s.wtName) << " wtfs=" << s.wtFrameSize << " wtpos=" << s.wtPos
+          << " wttone=" << s.wtTone << " wtmor=" << s.wtMorph << " wtm1=" << s.wtMode[0] << " wtm2=" << s.wtMode[1] << " wtm3=" << s.wtMode[2]
+          << " wta1=" << s.wtAmt[0] << " wta2=" << s.wtAmt[1] << " wta3=" << s.wtAmt[2] << " wtuni=" << s.wtUni << " wtdet=" << s.wtDetune << " wtbl=" << s.wtBlend << " color=" << s.noiseColor << " harm=" << s.harmonic << " sph=" << s.startPhase
           << " vol=" << s.volumeDb << " pitch=" << s.pitchSemis << " stretch=" << s.stretch
           << " fin=" << s.fadeInMs << " fout=" << s.fadeOutMs << " curve=" << (int) s.fadeCurve
           << " lock=" << s.lock << " mute=" << s.mute << " solo=" << s.solo << " flip=" << s.flip
@@ -1346,6 +1366,20 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "color") s.noiseColor = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "harm") s.harmonic = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "sph") s.startPhase = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "wtn") s.wtName = decodeToken (v);
+                else if (k == "wtfs") s.wtFrameSize = std::min (std::max (iv, 0), kWtFrameSizeCount - 1);
+                else if (k == "wtpos") s.wtPos = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "wttone") s.wtTone = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "wtmor") s.wtMorph = std::min (std::max (iv, 0), 2);
+                else if (k == "wtm1") s.wtMode[0] = std::min (std::max (iv, 0), kWtWarpModes - 1);
+                else if (k == "wtm2") s.wtMode[1] = std::min (std::max (iv, 0), kWtWarpModes - 1);
+                else if (k == "wtm3") s.wtMode[2] = std::min (std::max (iv, 0), kWtWarpModes - 1);
+                else if (k == "wta1") s.wtAmt[0] = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "wta2") s.wtAmt[1] = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "wta3") s.wtAmt[2] = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "wtuni") s.wtUni = std::min (std::max (iv, 1), 7);
+                else if (k == "wtdet") s.wtDetune = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "wtbl") s.wtBlend = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "ssrc") s.source = (SynthSource) std::min (std::max (iv, 0), kNumSynthSources - 1);
                 else if (k == "vol") s.volumeDb = clampf ((float) d, -60.0f, 10.0f);
                 else if (k == "pitch") s.pitchSemis = clampf ((float) d, -24.0f, 24.0f);

@@ -339,7 +339,7 @@ bool ModEnv::isDefault() const
 
 const char* synthTargetName (int t)
 {
-    static const char* names[SynCount] = { "PITCH", "DRIVE", "NOISE", "COLOR", "HARMONIC", "LEVEL" };
+    static const char* names[SynCount] = { "PITCH", "DRIVE", "NOISE", "COLOR", "HARMONIC", "LEVEL", "TABLE POS", "WARP 1", "WARP 2", "WARP 3" };
     return t >= 0 && t < SynCount ? names[t] : "";
 }
 

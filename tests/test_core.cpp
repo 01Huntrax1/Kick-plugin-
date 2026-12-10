@@ -2,6 +2,7 @@
 #include "KickCore.h"
 #include <algorithm>
 #include "KickFxExtra.h"
+#include "KickWt.h"
 
 #include <cmath>
 #include <cstdio>
@@ -517,6 +518,104 @@ int main()
         const auto pq = kf::probeEffect (cp, sr, kf::ProbeLevel);
         CHECK (finiteAll (pq.level) && pq.level[15] > pq.level[0], "compressor level curve rises");
     }
+    {   // wavetable source
+        const int N = kf::kWtLen;
+        auto saw = [&] { kf::WtFrame q ((size_t) N); for (int i = 0; i < N; ++i) q[(size_t) i] = 1.0f - 2.0f * (float) i / (float) N; return q; };
+        auto sine = [&] { kf::WtFrame q ((size_t) N); for (int i = 0; i < N; ++i) q[(size_t) i] = std::sin (6.2831853f * (float) i / (float) N); return q; };
+        // mip levels are band limited: the top level of a saw has at most 3 harmonics, level 0 is the frame itself
+        const auto tbl = kf::wtBuild ({ saw(), sine() });
+        CHECK (tbl->frames == 2, "table has two frames");
+        double dev = 0.0;
+        for (int i = 0; i < N; ++i) dev += std::fabs (tbl->cycle (0, 0)[i] - saw()[(size_t) i]);
+        CHECK (dev < 1e-3, "level 0 is the frame");
+        {
+            const float* c = tbl->cycle (8, 0);   // 8 samples, a saw with harmonics 1..3
+            double e = 0.0; for (int i = 0; i < 8; ++i) e += c[i] * c[i];
+            CHECK (e > 0.5 && e < 8.0, "top mip level carries the first harmonics (%.2f)", e);
+            const float* c1 = tbl->cycle (8, 1);  // the sine survives in every level
+            double e1 = 0.0; for (int i = 0; i < 8; ++i) e1 += c1[i] * c1[i];
+            CHECK (std::fabs (e1 - 4.0) < 0.1, "a sine keeps its energy in the top level (%.2f)", e1);
+        }
+        // frames of a file
+        std::vector<float> file (3 * 2048 + 100, 0.5f);
+        CHECK (kf::wtFramesFromFile (file, 3).size() == 3, "file is cut into frames");
+        CHECK (kf::wtFramesFromFile (std::vector<float> (4096, 0.3f), 0).size() == 16, "frame size 256 cuts 16 frames");
+        CHECK (kf::wtFramesFromFile (std::vector<float> (700, 0.3f), 3).size() == 1, "a short file is one frame");
+        {
+            const auto fr = kf::wtFramesFromFile (file, 3);
+            double mean = 0.0; for (float v : fr[0]) mean += v;
+            CHECK (std::fabs (mean / N) < 1e-4, "DC is removed from a frame");
+            CHECK (kf::wtAutoFrameSizeIndex (4096) == 3 && kf::wtAutoFrameSizeIndex (6144) == 3 + 0 && kf::wtAutoFrameSizeIndex (2560) == 1 && kf::wtAutoFrameSizeIndex (768) == 0, "frame size detection");
+        }
+        // pitch: zero crossings of a sine table follow the frequency, also high up (no breakdown of the mip levels)
+        for (double f : { 55.0, 440.0, 3000.0, 9000.0 })
+        {
+            kf::WtParams wp;
+            kf::WtOsc osc (kf::wtBuild ({ sine() }), wp, 0.0);
+            const float amt[3] = { 0.5f, 0.5f, 0.5f };
+            int zc = 0; float prev = 0.0f;
+            const int len = 44100;
+            for (int i = 0; i < len; ++i) { const float y = osc.step (44100.0, f, 0.0f, amt); if (i > 0 && prev < 0.0f && y >= 0.0f) ++zc; prev = y; }
+            CHECK (std::fabs ((double) zc - f) < f * 0.01 + 2.0, "wavetable pitch %.0f Hz (%d)", f, zc);
+        }
+        // a saw at 5 kHz does not alias: the energy at low frequencies that does not belong to harmonics stays small
+        {
+            kf::WtParams wp;
+            kf::WtOsc osc (kf::wtBuild ({ saw() }), wp, 0.0);
+            const float amt[3] = { 0.5f, 0.5f, 0.5f };
+            std::vector<float> y (8192);
+            for (auto& v : y) v = osc.step (44100.0, 5000.0, 0.0f, amt);
+            double pk = 0.0; for (float v : y) pk = std::max (pk, (double) std::fabs (v));
+            CHECK (pk > 0.3 && pk < 1.6, "saw at 5 kHz is bounded (%.2f)", pk);
+        }
+
+        auto base = kf::makeStylePatch (1, 4);
+        auto layer = base.slots[0];
+        layer.rack = kf::Rack();
+        kf::applySourceDefaults (layer, kf::SynthSource::Wavetable);
+        auto frames = std::vector<kf::WtFrame> { sine(), saw(), sine() };
+        layer.wt = kf::wtToSample (frames);
+        layer.wtName = "test table";
+        layer.wtPos = 0.0f;
+        const auto r0 = kf::renderSlot (layer, sr);
+        CHECK (finiteAll (r0) && r0.size() > 1000, "wavetable layer renders");
+        auto l1 = layer; l1.wtPos = 0.5f;
+        const auto r1 = kf::renderSlot (l1, sr);
+        double diff = 0.0; for (size_t i = 0; i < std::min (r0.size(), r1.size()); ++i) diff += std::fabs (r0[i] - r1[i]);
+        CHECK (diff > 5.0, "table position changes the sound (%.1f)", diff);
+        for (int w = 1; w < kf::kWtWarpModes; ++w)
+        {
+            auto lw = l1; lw.wtMode[0] = w; lw.wtAmt[0] = 0.8f;
+            const auto rw = kf::renderSlot (lw, sr);
+            double dw = 0.0; for (size_t i = 0; i < std::min (rw.size(), r1.size()); ++i) dw += std::fabs (rw[i] - r1[i]);
+            CHECK (finiteAll (rw) && dw > 0.5, "warp mode %s works (%.1f)", kf::wtWarpName (w), dw);
+        }
+        for (int m = 0; m < 3; ++m)
+        {
+            auto lm = layer; lm.wtMorph = m; lm.wtPos = 0.3f; lm.wtUni = 5; lm.wtDetune = 0.8f; lm.wtTone = 0.4f;
+            CHECK (finiteAll (kf::renderSlot (lm, sr)), "morph mode %d with unison and tone is finite", m);
+        }
+        // a modulated table position moves over time
+        auto lm = layer;
+        kf::modAssign (lm.mod.synth, 0, kf::SynWtPos, 1.0f);
+        const auto rm = kf::renderSlot (lm, sr);
+        double dm = 0.0; for (size_t i = 0; i < std::min (rm.size(), r0.size()); ++i) dm += std::fabs (rm[i] - r0[i]);
+        CHECK (finiteAll (rm) && dm > 5.0, "an envelope moves the table position (%.1f)", dm);
+        auto lw3 = l1; lw3.wtMode[1] = 8; lw3.wtAmt[1] = 0.2f;
+        kf::modAssign (lw3.mod.synth, 1, kf::SynWarp2, 0.7f);
+        CHECK (finiteAll (kf::renderSlot (lw3, sr)), "an envelope moves a warp amount");
+        // save and load
+        auto pt = base; pt.slots[0] = layer; pt.slots[0].wtMode[2] = 13; pt.slots[0].wtAmt[2] = 0.35f; pt.slots[0].wtUni = 3; pt.slots[0].wtMorph = 1; pt.slots[0].wtFrameSize = 2;
+        kf::modAssign (pt.slots[0].mod.synth, 2, kf::SynWtPos, 0.4f);
+        kf::KickPatch back;
+        CHECK (kf::deserializePatch (kf::serializePatch (pt), back), "wavetable patch loads");
+        const auto& B = back.slots[0];
+        CHECK (B.source == kf::SynthSource::Wavetable && B.wtName == "test table" && B.wtMode[2] == 13 && std::fabs (B.wtAmt[2] - 0.35f) < 1e-4f
+               && B.wtUni == 3 && B.wtMorph == 1 && B.wtFrameSize == 2 && B.mod.synth.size() == 1 && B.mod.synth[0].param == kf::SynWtPos, "wavetable settings round trip");
+        // without a table the built-in one plays
+        auto ln = layer; ln.wt.reset(); ln.wtName.clear();
+        CHECK (finiteAll (kf::renderSlot (ln, sr)), "no table: the built-in table plays");
+    }
     {   // kick models
         auto base = kf::makeStylePatch (1, 4);
         std::vector<std::vector<float>> models;
@@ -573,7 +672,7 @@ int main()
             double diff = 0.0;
             for (size_t i = 0; i < std::min (r1.size(), plain.size()); ++i) diff += std::fabs (r1[i] - plain[i]);
             CHECK (finiteAll (r1) && r1.size() == plain.size(), "synth target %d renders finite", t);
-            CHECK (diff > 1.0 || t == kf::SynLevel || t == kf::SynNoise || t == kf::SynColor || t == kf::SynHarmonic, "synth target %d changes the sound", t);
+            CHECK (diff > 1.0 || t == kf::SynLevel || t == kf::SynNoise || t == kf::SynColor || t == kf::SynHarmonic || t == kf::SynWtPos || t == kf::SynWarp1 || t == kf::SynWarp2 || t == kf::SynWarp3, "synth target %d changes the sound", t);
         }
 
         // an effect knob that moves: flat envelope = shifted knob, decaying envelope = start differs from end

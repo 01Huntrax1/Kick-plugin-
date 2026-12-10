@@ -73,7 +73,7 @@ enum class SynthSource : int { Classic = 0, Wavetable, K808, K909, K707, K606, P
 const char* synthSourceName (SynthSource);
 constexpr int kNumSynthSources = (int) SynthSource::Count;
 
-enum SynthTarget : int { SynPitch = 0, SynDrive, SynNoise, SynColor, SynHarmonic, SynLevel, SynCount };
+enum SynthTarget : int { SynPitch = 0, SynDrive, SynNoise, SynColor, SynHarmonic, SynLevel, SynWtPos, SynWarp1, SynWarp2, SynWarp3, SynCount };
 const char* synthTargetName (int t);
 struct ModEnv
 {
@@ -170,6 +170,18 @@ struct SlotParams
 
     // Synthesis shape (set by the randomizer / styles)
     SynthSource source = SynthSource::Classic;
+
+    // Wavetable source: the table (a mono file with the frames one after the other, from the vault or edited here), how it is read and warped
+    std::string wtName;
+    std::shared_ptr<const SampleData> wt;
+    int wtFrameSize = 3;                      // index into kWtFrameSizes: how the file is cut into frames
+    float wtPos = 0.0f;                       // 0 .. 1 over the frames
+    float wtTone = 1.0f;
+    int wtMorph = 0;                          // 0 fade, 1 smooth, 2 stepped
+    int wtMode[3] = { 0, 0, 0 };              // warp modes (kWtWarpModes)
+    float wtAmt[3] = { 0.5f, 0.5f, 0.5f };    // warp amounts
+    int wtUni = 1;
+    float wtDetune = 0.25f, wtBlend = 0.5f;
     float f0 = 220.0f;          // start frequency (Hz)
     float f1 = 50.0f;           // end frequency (Hz)
     float sweepMs = 40.0f;      // pitch-sweep time constant

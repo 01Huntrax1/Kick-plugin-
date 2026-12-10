@@ -3,6 +3,7 @@
 #include "KickCore.h"
 #include "KickFxExtra.h"
 #include "NjoFactorySamples.h"
+#include "NjoFactoryWavetables.h"
 #include "NjoManagerStore.h"
 
 #include <algorithm>
@@ -127,6 +128,7 @@ int installFactory (const juce::File& root)
 {
     int n = 0;
     n += njo::installFactorySamples (root);
+    n += njo::installFactoryWavetables (root);
     n += installCetanuSamples (root);
     n += installCetanuPresets (root);
     root.getChildFile ("Samples").getChildFile ("User").createDirectory();   // the place for your own files

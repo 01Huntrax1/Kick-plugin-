@@ -21,7 +21,8 @@ if(CETANU_USE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER AND NOT CMAKE_GENERATOR
 endif()
 
 # ---- core: no JUCE dependency, tested from the command line -------------------
-add_library(kickcore STATIC core/KickCore.cpp core/KickRack.cpp core/KickFxExtra.cpp)
+add_library(kickcore STATIC core/KickCore.cpp core/KickRack.cpp core/KickFxExtra.cpp
+        core/KickWt.cpp)
 target_include_directories(kickcore PUBLIC core)
 
 if(CETANU_BUILD_TESTS)
@@ -73,7 +74,7 @@ if(CETANU_BUILD_PLUGIN)
         plugin/PluginFactory.cpp
         plugin/njo/NjoTheme.cpp
         plugin/njo/NjoManagerStore.cpp
-        plugin/njo/NjoFactorySamples.cpp)
+        plugin/njo/NjoFactorySamples.cpp plugin/njo/NjoFactoryWavetables.cpp)
 
     target_compile_definitions(Cetanu PUBLIC
         JUCE_WEB_BROWSER=0
@@ -87,7 +88,7 @@ if(CETANU_BUILD_PLUGIN)
             tests/test_plugin.cpp plugin/PluginProcessor.cpp plugin/PluginEditor.cpp
         plugin/FxViews.cpp
         plugin/ModViews.cpp
-            plugin/PluginFactory.cpp plugin/njo/NjoTheme.cpp plugin/njo/NjoManagerStore.cpp plugin/njo/NjoFactorySamples.cpp)
+            plugin/PluginFactory.cpp plugin/njo/NjoTheme.cpp plugin/njo/NjoManagerStore.cpp plugin/njo/NjoFactorySamples.cpp plugin/njo/NjoFactoryWavetables.cpp)
         target_include_directories(CetanuProcessorTest PRIVATE plugin plugin/njo)
         target_compile_definitions(CetanuProcessorTest PRIVATE
             JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JUCE_MODAL_LOOPS_PERMITTED=1

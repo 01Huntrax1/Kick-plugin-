@@ -325,6 +325,9 @@ void CetanuProcessor::applySynthSound (int slot, const kf::SlotParams& snd)
         s.f0 = snd.f0; s.f1 = snd.f1; s.sweepMs = snd.sweepMs; s.attackMs = snd.attackMs; s.decayMs = snd.decayMs;
         s.drive = snd.drive; s.noise = snd.noise; s.noiseColor = snd.noiseColor; s.harmonic = snd.harmonic; s.startPhase = snd.startPhase;
         s.source = snd.source;
+        s.wtName = snd.wtName; s.wt = snd.wt; s.wtFrameSize = snd.wtFrameSize; s.wtPos = snd.wtPos; s.wtTone = snd.wtTone; s.wtMorph = snd.wtMorph;
+        for (int w = 0; w < 3; ++w) { s.wtMode[w] = snd.wtMode[w]; s.wtAmt[w] = snd.wtAmt[w]; }
+        s.wtUni = snd.wtUni; s.wtDetune = snd.wtDetune; s.wtBlend = snd.wtBlend;
     });
 }
 
@@ -557,6 +560,7 @@ int CetanuProcessor::resolveSamples (kf::KickPatch& p)
     int missing = 0;
     for (auto& s : p.slots)
     {
+        if (s.wt == nullptr && ! s.wtName.empty()) s.wt = getVaultSample (juce::String (s.wtName));   // an unresolved table falls back to the built-in one
         if (s.sample != nullptr || s.sampleName.empty()) continue;
         s.sample = getVaultSample (juce::String (s.sampleName));
         if (s.sample == nullptr && s.isSample) { ++missing; s.active = false; } // keep the settings, silence the layer
@@ -913,6 +917,7 @@ void CetanuProcessor::getStateInformation (juce::MemoryBlock& dest)
     for (const auto& s : patch.slots)
     {
         embed (s.sampleName, s.sample); // stashed samples of synth-source layers are kept too
+        embed (s.wtName, s.wt);
         for (int j = 0; j < s.rack.count; ++j) embed (s.rack.slots[(size_t) j].irName, s.rack.slots[(size_t) j].ir);
     }
     for (int j = 0; j < patch.masterRack.count; ++j) embed (patch.masterRack.slots[(size_t) j].irName, patch.masterRack.slots[(size_t) j].ir);
