@@ -66,6 +66,13 @@ constexpr int kModEnvs = 10;
 constexpr int kModNodes = 16;
 constexpr int kMaxModAssign = 24;                    // per effect slot and for the synth
 constexpr int kModParamMix = 6, kModParamTrim = 7;   // effect targets: 0..5 knobs, then MIX and TRIM
+// What a synth layer is built from. Classic is the original sine kick; the others are complete kick models that use the same ten
+// knobs in their own way (START / END FREQ and SWEEP shape the pitch fall, ATTACK / DECAY the amplitude, DRIVE the saturation, NOISE
+// the click or beater, NOISE COLOR its brightness, HARMONIC the character of the body, e.g. the clip or the triangle mix).
+enum class SynthSource : int { Classic = 0, Wavetable, K808, K909, K707, K606, Punch, Hardstyle, TrapSub, Acoustic, Gabber, Count };
+const char* synthSourceName (SynthSource);
+constexpr int kNumSynthSources = (int) SynthSource::Count;
+
 enum SynthTarget : int { SynPitch = 0, SynDrive, SynNoise, SynColor, SynHarmonic, SynLevel, SynCount };
 const char* synthTargetName (int t);
 struct ModEnv
@@ -162,6 +169,7 @@ struct SlotParams
     ModBank mod;                // the layer's modulation envelopes and what they move
 
     // Synthesis shape (set by the randomizer / styles)
+    SynthSource source = SynthSource::Classic;
     float f0 = 220.0f;          // start frequency (Hz)
     float f1 = 50.0f;           // end frequency (Hz)
     float sweepMs = 40.0f;      // pitch-sweep time constant
@@ -187,6 +195,9 @@ struct SlotParams
     float offsetMs = 0.0f;      // timing offset (set by align or by hand)
     bool manualOffset = false;  // user-moved parts are never touched by align
 };
+
+// Typical settings of a source model (the ten synth knobs and the source itself); the rest of the layer stays as it is
+void applySourceDefaults (SlotParams&, SynthSource);
 
 struct SynthSound { std::string category, name; SlotParams params; };
 const std::vector<SynthSound>& factorySynthSounds();   // built once, deterministic

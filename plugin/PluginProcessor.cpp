@@ -324,6 +324,7 @@ void CetanuProcessor::applySynthSound (int slot, const kf::SlotParams& snd)
         s.role = snd.role; s.seed = snd.seed;
         s.f0 = snd.f0; s.f1 = snd.f1; s.sweepMs = snd.sweepMs; s.attackMs = snd.attackMs; s.decayMs = snd.decayMs;
         s.drive = snd.drive; s.noise = snd.noise; s.noiseColor = snd.noiseColor; s.harmonic = snd.harmonic; s.startPhase = snd.startPhase;
+        s.source = snd.source;
     });
 }
 

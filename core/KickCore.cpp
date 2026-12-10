@@ -419,6 +419,37 @@ KickPatch makeStylePatch (int styleIndex, uint32_t seed)
 }
 
 // ------------------------------------------------------------ synthesis ----
+const char* synthSourceName (SynthSource m)
+{
+    static const char* names[kNumSynthSources] = { "Classic", "Wavetable", "808 Kick", "909 Kick", "707 Kick", "606 Kick", "Punch Kick",
+                                                   "Hardstyle Kick", "Trap Sub", "Acoustic Kick", "Gabber Kick" };
+    const int i = (int) m;
+    return i >= 0 && i < kNumSynthSources ? names[i] : "";
+}
+
+void applySourceDefaults (SlotParams& s, SynthSource m)
+{
+    struct D { float f0, f1, sweep, atk, dec, drive, noise, color, harm; };
+    static const D d[kNumSynthSources] = {
+        { 220.0f, 50.0f, 40.0f, 1.0f, 200.0f, 1.0f, 0.0f, 0.5f, 0.0f },        // Classic (unchanged below)
+        { 200.0f, 55.0f, 40.0f, 0.5f, 240.0f, 1.0f, 0.0f, 0.5f, 0.0f },        // Wavetable
+        { 140.0f, 48.0f, 22.0f, 0.8f, 420.0f, 1.6f, 0.25f, 0.35f, 0.15f },     // 808
+        { 180.0f, 52.0f, 9.0f, 0.3f, 180.0f, 2.2f, 0.5f, 0.7f, 0.3f },         // 909
+        { 210.0f, 70.0f, 7.0f, 0.3f, 110.0f, 1.5f, 0.4f, 0.8f, 0.5f },         // 707
+        { 230.0f, 85.0f, 5.0f, 0.2f, 70.0f, 1.2f, 0.55f, 0.9f, 0.1f },         // 606
+        { 260.0f, 55.0f, 28.0f, 0.5f, 230.0f, 2.5f, 0.3f, 0.5f, 0.35f },       // Punch
+        { 480.0f, 52.0f, 55.0f, 0.5f, 320.0f, 9.0f, 0.2f, 0.4f, 0.5f },        // Hardstyle
+        { 75.0f, 45.0f, 60.0f, 4.0f, 900.0f, 1.8f, 0.1f, 0.3f, 0.2f },         // Trap sub
+        { 110.0f, 70.0f, 30.0f, 0.6f, 260.0f, 1.0f, 0.5f, 0.55f, 0.6f },       // Acoustic
+        { 300.0f, 60.0f, 35.0f, 0.4f, 280.0f, 11.0f, 0.25f, 0.5f, 0.7f } };    // Gabber
+    s.source = m;
+    if (m == SynthSource::Classic) return;
+    const D& x = d[(int) m];
+    s.f0 = x.f0; s.f1 = x.f1; s.sweepMs = x.sweep; s.attackMs = x.atk; s.decayMs = x.dec;
+    s.drive = x.drive; s.noise = x.noise; s.noiseColor = x.color; s.harmonic = x.harm;
+    s.startPhase = 0.25f;
+}
+
 namespace
 {
 std::vector<float> sampleSlot (const SlotParams& s, double sr);
@@ -450,6 +481,28 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
     constexpr int kBlk = 16;
     float modSemis = 0.0f, modLevel = 1.0f;
     float curDrive = drive, curNoise = noiseMix, curHarm = harm, curA = a, curNorm = nzNorm, curDriveNorm = driveNorm;
+
+    const SynthSource model = s.source == SynthSource::Wavetable ? SynthSource::Classic : s.source;   // the wavetable source follows below
+    const bool classic = model == SynthSource::Classic;
+    // click / beater length per model (the NOISE knob is the amount of that click for every model but Classic, where it is a noise tail)
+    float clickTc = 0.004f;
+    switch (model)
+    {
+        case SynthSource::K808:      clickTc = 0.006f; break;
+        case SynthSource::K909:      clickTc = 0.0035f; break;
+        case SynthSource::K707:      clickTc = 0.0045f; break;
+        case SynthSource::K606:      clickTc = 0.0025f; break;
+        case SynthSource::Hardstyle: clickTc = 0.003f; break;
+        case SynthSource::Gabber:    clickTc = 0.004f; break;
+        case SynthSource::Acoustic:  clickTc = 0.012f; break;
+        case SynthSource::TrapSub:   clickTc = 0.008f; break;
+        default: break;
+    }
+    // the membrane modes of the acoustic drum: frequency ratios and how fast they die away compared with the fundamental
+    static const double kAcRatio[5] = { 1.0, 1.59, 2.14, 2.30, 2.65 };
+    static const double kAcAmp[5]   = { 1.0, 0.55, 0.38, 0.28, 0.20 };
+    double acPhase[5] = { s.startPhase, s.startPhase, s.startPhase, s.startPhase, s.startPhase };
+
     for (int i = 0; i < n; ++i)
     {
         const double t = (double) i / sr;
@@ -469,13 +522,67 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
             curNorm = 1.0f / std::sqrt (curA / (2.0f - curA));
             modLevel = std::max (0.0f, 1.0f + add[SynLevel] * (add[SynLevel] > 0.0f ? 3.0f : 1.0f));
         }
-        const double f = ((double) s.f1 + ((double) s.f0 - (double) s.f1) * std::exp (-t / tcSweep)) * ratio
-                         * (modSemis != 0.0f ? (double) std::pow (2.0f, modSemis / 12.0f) : 1.0);
+        const double eDecay = std::exp (-t / tcDecay);
+        double sweepShape = std::exp (-t / tcSweep);
+        if (model == SynthSource::Punch) sweepShape = 0.6 * std::exp (-t / (0.25 * tcSweep)) + 0.4 * sweepShape;
+        double f = ((double) s.f1 + ((double) s.f0 - (double) s.f1) * sweepShape) * ratio
+                   * (modSemis != 0.0f ? (double) std::pow (2.0f, modSemis / 12.0f) : 1.0);
+        if (model == SynthSource::K808) f *= 1.0 + 0.08 * eDecay * eDecay;                 // the pitch of the resonator follows its level
+        else if (model == SynthSource::TrapSub) f *= 1.0 - 0.06 * (1.0 - eDecay);          // a slow bend down
         phase += f / sr;
         const double ph = 2.0 * kPi * phase;
-        float x = (float) std::sin (ph);
-        if (curHarm > 0.0f) x += curHarm * (float) std::sin (2.0 * ph + 0.5);
-        if (curNoise > 0.0f)
+        float x;
+        switch (model)
+        {
+            case SynthSource::K808:
+            {
+                const float k = 1.0f + 2.5f * curHarm;
+                x = std::tanh (k * (float) std::sin (ph)) / std::tanh (k);
+                break;
+            }
+            case SynthSource::K909:
+            {
+                const float k = 1.2f + 1.6f * curHarm;
+                x = std::tanh (k * (float) std::sin (ph)) / std::tanh (k);
+                break;
+            }
+            case SynthSource::K707:
+            {
+                const float sn = (float) std::sin (ph), tri = 0.63662f * std::asin (sn);
+                x = sn * (1.0f - curHarm) + tri * curHarm;
+                break;
+            }
+            case SynthSource::K606:   x = (float) std::sin (ph) + 0.15f * curHarm * (float) std::sin (2.0 * ph); break;
+            case SynthSource::Punch:  x = (float) std::sin (ph) + curHarm * (0.6f * (float) std::sin (2.0 * ph + 0.5) + 0.25f * (float) std::sin (3.0 * ph + 1.0)); break;
+            case SynthSource::Hardstyle:
+                x = (float) std::sin (ph) + 0.5f * curHarm * (float) std::sin (2.0 * ph);
+                x = clampf (1.8f * x, -1.0f, 1.0f);
+                break;
+            case SynthSource::TrapSub: x = (float) std::sin (ph) + 0.25f * curHarm * (float) std::sin (3.0 * ph); break;
+            case SynthSource::Gabber:
+                x = (float) std::sin (ph) + 0.4f * curHarm * (float) std::sin (2.0 * ph);
+                x = clampf (2.2f * x, -0.75f, 1.0f) / 0.9f;
+                break;
+            case SynthSource::Acoustic:
+            {
+                const double bend = 1.0 - 0.25 * (1.0 - std::exp (-t / 0.03));           // the head relaxes a little
+                const float h = 0.3f + 0.7f * curHarm;
+                float sum = 0.0f;
+                for (int k = 0; k < 5; ++k)
+                {
+                    acPhase[k] += f * bend * kAcRatio[k] / sr;
+                    const float amp = k == 0 ? 1.0f : h * (float) kAcAmp[k] * (float) std::exp (-t * (double) k * 2.2 / tcDecay);
+                    sum += amp * (float) std::sin (2.0 * kPi * acPhase[k]);
+                }
+                x = sum * 0.6f;
+                break;
+            }
+            default:
+                x = (float) std::sin (ph);
+                if (curHarm > 0.0f) x += curHarm * (float) std::sin (2.0 * ph + 0.5);
+                break;
+        }
+        if (classic && curNoise > 0.0f)
         {
             lp += curA * (rng.bipolar() - lp);
             x = x * (1.0f - curNoise) + curNoise * lp * curNorm * 1.2f;
@@ -483,8 +590,17 @@ std::vector<float> synthSlot (const SlotParams& s, double sr)
         if (curDrive > 1.001f) x = std::tanh (curDrive * x) * curDriveNorm;
 
         const double att = t >= atk ? 1.0 : (t / atk);
-        const float env = (float) ((att * att * (3.0 - 2.0 * att)) * std::exp (-t / tcDecay));
+        double shape = 1.0;
+        if (model == SynthSource::K909) shape = 1.0 + 0.6 * std::exp (-t / 0.010);       // the punch at the start
+        else if (model == SynthSource::TrapSub) shape = 1.0 - 0.12 * std::exp (-t / 0.02);
+        float env = (float) ((att * att * (3.0 - 2.0 * att)) * eDecay * shape);
+        if (model == SynthSource::Acoustic) env = (float) ((att * att * (3.0 - 2.0 * att)) * std::exp (-t / (0.6 * tcDecay)));
         x *= env * modLevel;
+        if (! classic && curNoise > 0.0f)
+        {
+            lp += curA * (rng.bipolar() - lp);
+            x += curNoise * lp * curNorm * (float) std::exp (-t / (double) clickTc) * 0.9f * modLevel;
+        }
         out[(size_t) i] = x;
     }
     return out;
@@ -1077,7 +1193,7 @@ std::string serializePatch (const KickPatch& p)
         o << "s " << i << " active=" << s.active << " role=" << (int) s.role << " seed=" << s.seed
           << " f0=" << s.f0 << " f1=" << s.f1 << " sweep=" << s.sweepMs << " atk=" << s.attackMs
           << " dec=" << s.decayMs << " drv=" << s.drive << " noise=" << s.noise
-          << " color=" << s.noiseColor << " harm=" << s.harmonic << " sph=" << s.startPhase
+          << " ssrc=" << (int) s.source << " color=" << s.noiseColor << " harm=" << s.harmonic << " sph=" << s.startPhase
           << " vol=" << s.volumeDb << " pitch=" << s.pitchSemis << " stretch=" << s.stretch
           << " fin=" << s.fadeInMs << " fout=" << s.fadeOutMs << " curve=" << (int) s.fadeCurve
           << " lock=" << s.lock << " mute=" << s.mute << " solo=" << s.solo << " flip=" << s.flip
@@ -1230,6 +1346,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "color") s.noiseColor = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "harm") s.harmonic = clampf ((float) d, 0.0f, 1.0f);
                 else if (k == "sph") s.startPhase = clampf ((float) d, 0.0f, 1.0f);
+                else if (k == "ssrc") s.source = (SynthSource) std::min (std::max (iv, 0), kNumSynthSources - 1);
                 else if (k == "vol") s.volumeDb = clampf ((float) d, -60.0f, 10.0f);
                 else if (k == "pitch") s.pitchSemis = clampf ((float) d, -24.0f, 24.0f);
                 else if (k == "stretch") s.stretch = clampf ((float) d, 0.25f, 8.0f);

@@ -269,7 +269,7 @@ private:
     bool updating = false, applying = false;
     std::vector<Item> items;
     std::vector<int> view;                           // indices into items after the category / search filter
-    juce::ComboBox catBox, layerBox, sourceBox;
+    juce::ComboBox catBox, layerBox, sourceBox, modelBox;
     juce::TextEditor search;
     juce::ListBox list;
     juce::TextButton saveBtn { "SAVE LAYER AS..." }, deleteBtn { "DELETE" }, rollBtn { "ROLL LAYER" };

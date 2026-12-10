@@ -1076,6 +1076,18 @@ SynthPanel::SynthPanel (CetanuProcessor& p) : proc (p)
         refresh();
     };
     addAndMakeVisible (sourceBox);
+    for (int i = 0; i < kf::kNumSynthSources; ++i)
+        if (i != (int) kf::SynthSource::Wavetable) modelBox.addItem (kf::synthSourceName ((kf::SynthSource) i), i + 1);
+    modelBox.setTooltip ("What the synth layer is built from: the classic sine kick or a complete kick model (the knobs below keep their meaning)");
+    modelBox.onChange = [this]
+    {
+        if (updating) return;
+        const auto m = (kf::SynthSource) (modelBox.getSelectedId() - 1);
+        const int sl = slot;
+        proc.edit ([sl, m] (kf::KickPatch& p) { auto& s = p.slots[(size_t) sl]; s.active = true; s.isSample = false; kf::applySourceDefaults (s, m); });
+        audition();
+    };
+    addAndMakeVisible (modelBox);
 
     addKnob (knobs[0], "START FREQ", 20.0, 2000.0, 0.1, " Hz", [] (kf::SlotParams& s, float v) { s.f0 = v; }, 220.0);
     addKnob (knobs[1], "END FREQ", 20.0, 400.0, 0.1, " Hz", [] (kf::SlotParams& s, float v) { s.f1 = v; }, 55.0);
@@ -1228,6 +1240,8 @@ void SynthPanel::refresh()
     const auto& s = proc.getPatch().slots[(size_t) slot];
     layerBox.setSelectedId (slot + 1, juce::dontSendNotification);
     sourceBox.setSelectedId (s.isSample ? 2 : 1, juce::dontSendNotification);
+    modelBox.setSelectedId ((int) s.source + 1, juce::dontSendNotification);
+    modelBox.setEnabled (! s.isSample);
     const float a = s.isSample ? 0.4f : 1.0f;   // a sample layer does not use these
     const float vals[12] = { s.f0, s.f1, s.sweepMs, s.attackMs, s.decayMs, s.drive, s.noise, s.noiseColor, s.harmonic, s.startPhase, s.pitchSemis, s.volumeDb };
     for (size_t i = 0; i < knobs.size(); ++i)
@@ -1265,7 +1279,8 @@ void SynthPanel::resized()
     auto e = editCard.reduced (14);
     auto hdr = e.removeFromTop (28);
     sourceBox.setBounds (hdr.removeFromRight (110)); hdr.removeFromRight (8);
-    layerBox.setBounds (hdr.removeFromRight (110));
+    layerBox.setBounds (hdr.removeFromRight (110)); hdr.removeFromRight (8);
+    modelBox.setBounds (hdr.removeFromRight (150));
     e.removeFromTop (24);
     for (int row = 0; row < 3; ++row)
     {

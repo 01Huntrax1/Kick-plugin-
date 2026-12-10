@@ -120,6 +120,7 @@ int main (int argc, char** argv)
                 L.mod.env[0].count = 4; L.mod.env[0].n[1] = { 40.0f, 0.55f, -0.4f }; L.mod.env[0].n[2] = { 160.0f, 0.2f, 0.3f }; L.mod.env[0].n[3] = { 420.0f, 0.0f, 0.0f };
             });
             ed->showRackForTest (0); ed->showRackForTest (1); shot ("mod_fx");
+            p.edit ([] (kf::KickPatch& k) { kf::applySourceDefaults (k.slots[0], kf::SynthSource::K909); });
             ed->showPageForTest (3); shot ("mod_synth");
             ed->showPageForTest (4); shot ("mod_page");
             ed->showPageForTest (2);

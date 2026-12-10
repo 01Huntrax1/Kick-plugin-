@@ -517,6 +517,39 @@ int main()
         const auto pq = kf::probeEffect (cp, sr, kf::ProbeLevel);
         CHECK (finiteAll (pq.level) && pq.level[15] > pq.level[0], "compressor level curve rises");
     }
+    {   // kick models
+        auto base = kf::makeStylePatch (1, 4);
+        std::vector<std::vector<float>> models;
+        for (int m = 0; m < kf::kNumSynthSources; ++m)
+        {
+            if (m == (int) kf::SynthSource::Wavetable) continue;
+            auto l = base.slots[0];
+            l.rack = kf::Rack();
+            kf::applySourceDefaults (l, (kf::SynthSource) m);
+            const auto r = kf::renderSlot (l, sr);
+            float pk = 0.0f;
+            for (float v : r) pk = std::max (pk, std::fabs (v));
+            CHECK (finiteAll (r) && r.size() > 1000 && pk > 0.5f && pk <= 1.001f, "kick model %s renders finite and levelled (peak %.2f)", kf::synthSourceName ((kf::SynthSource) m), pk);
+            // louder at the start than at the end: it is a drum hit
+            double a = 0.0, b = 0.0;
+            for (size_t i = 0; i < r.size() / 10; ++i) a += std::fabs (r[i]);
+            for (size_t i = r.size() * 9 / 10; i < r.size(); ++i) b += std::fabs (r[i]);
+            CHECK (a > 10.0 * b, "kick model %s decays", kf::synthSourceName ((kf::SynthSource) m));
+            models.push_back (r);
+            // saving keeps the model
+            kf::KickPatch pp = base; pp.slots[0] = l;
+            kf::KickPatch back;
+            CHECK (kf::deserializePatch (kf::serializePatch (pp), back) && back.slots[0].source == (kf::SynthSource) m, "model %d survives a save", m);
+            // the click knob and the drive work on the model
+            auto lc = l; lc.noise = 1.0f; lc.drive = 4.0f;
+            CHECK (finiteAll (kf::renderSlot (lc, sr)), "model %d with click and drive is finite", m);
+        }
+        int same = 0;
+        for (size_t i = 0; i < models.size(); ++i)
+            for (size_t j = i + 1; j < models.size(); ++j)
+                if (models[i].size() == models[j].size() && models[i] == models[j]) ++same;
+        CHECK (same == 0, "every kick model sounds different");
+    }
     {   // modulation envelopes
         kf::ModEnv e;
         CHECK (std::fabs (e.eval (0.0f) - 1.0f) < 1e-6f && e.eval (300.0f) < 1e-6f && e.eval (5000.0f) < 1e-6f, "default envelope decays");
