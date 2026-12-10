@@ -137,7 +137,7 @@ int main (int argc, char** argv)
                                                     kf::modAssign (s.mod.synth, 2, kf::SynWtPos, 0.5f); });
                     { const auto r = kf::renderSlot (p.getPatch().slots[0], 44100.0); bool ok = r.size() > 1000; for (float v : r) ok = ok && std::isfinite (v); CHECK (ok, "the wavetable layer renders"); }
                     ed->showPageForTest (3); shot ("wt_synth");
-                    ed->openWtEditorForTest (0); shot ("wt_editor");
+                    ed->openWtEditorForTest (0); shot ("wt_editor"); ed->closeEditorsForTest();
                     // an edited table is kept in the project and can be written to the vault
                     auto frames = kf::wtFramesFromFile (p.getPatch().slots[0].wt->mono, p.getPatch().slots[0].wtFrameSize);
                     for (auto& v : frames[0]) v = -v;
@@ -151,6 +151,22 @@ int main (int argc, char** argv)
                     p.deleteVaultFile (id);
                     ed->showPageForTest (3);
                 }
+            }
+            {   // Filter Table effect: the page, the editor, vault round trip
+                p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); k.slots[0].rack.add (kf::FxType::FilterTable); k.slots[0].rack.slots[0].p[2] = 0.4f; });
+                ed->showPageForTest (2); ed->showRackForTest (0); ed->showRackForTest (1); shot ("ft_page");
+                ed->openFtEditorForTest (0, 0); shot ("ft_editor"); ed->closeEditorsForTest();
+                std::vector<float> wave (2048 * 3); for (size_t i = 0; i < wave.size(); ++i) wave[i] = std::sin (0.05f * (float) i) + 0.3f * std::sin (0.31f * (float) i);
+                const auto tbl = kf::fxextra::ftFromSpectrum (wave, 2048);
+                CHECK (p.setRackFilterTable (0, 0, tbl), "a table can be set on a Filter Table effect");
+                CHECK (kf::fxextra::ftFrameCount (p.getPatch().slots[0].rack.slots[0].data) == 3, "the table has three frames");
+                const auto id = p.saveRackFilterTableToVault (0, 0, "Demo filter table");
+                CHECK (id.isNotEmpty() && p.getVaultSample (id) != nullptr && p.getVaultSample (id)->mono.size() == 3 * 2048, "the table was written to the vault");
+                CHECK (p.loadRackFilterTableFromVault (0, 0, id, false) && kf::fxextra::ftFrameCount (p.getPatch().slots[0].rack.slots[0].data) == 3, "it loads back as curves");
+                CHECK (p.loadRackFilterTableFromVault (0, 0, id, true), "and as spectra");
+                p.deleteVaultFile (id);
+                CHECK (! p.setRackFilterTable (0, 5, tbl), "no table for a missing effect");
+                p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); });
             }
             ed->showPageForTest (2);
         }

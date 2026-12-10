@@ -400,6 +400,30 @@ RackPanel::RackPanel (CetanuProcessor& p) : proc (p), ctx (p)
     irLabel.setFont (theme::condensed (13.0f));
     irLabel.setColour (juce::Label::textColourId, theme::dim);
     for (auto* c : std::initializer_list<juce::Component*> { &irBtn, &irClearBtn, &irLabel }) { addChildComponent (*c); }
+    ftEditBtn.setTooltip ("Open the table editor: draw the frames of the filter table, generators, edit tools, file drop");
+    ftEditBtn.onClick = [this] { if (openFtEditor) openFtEditor (layer, sel); };
+    ftFileBtn.setTooltip ("Load a table: a wavetable from the Sound Vault read as spectra (Filter Table compatible) or as plain curves, or the built-in table");
+    ftFileBtn.onClick = [this]
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "Wavetable from the Sound Vault, as spectrum...");
+        m.addItem (2, "File from the Sound Vault, as plain curves...");
+        m.addSeparator();
+        m.addItem (3, "Back to the built-in table (16 frames)");
+        const int l = layer, i = sel;
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&ftFileBtn), [this, l, i] (int id)
+        {
+            if (id == 3) proc.setRackFilterTable (l, i, {});
+            else if ((id == 1 || id == 2) && openFtVault)
+            {
+                const bool spec = id == 1;
+                openFtVault (spec, [this, l, i, spec] (const juce::String& f) { return proc.loadRackFilterTableFromVault (l, i, f, spec); });
+            }
+        });
+    };
+    ftLabel.setFont (theme::condensed (13.0f));
+    ftLabel.setColour (juce::Label::textColourId, theme::dim);
+    for (auto* c : std::initializer_list<juce::Component*> { &ftEditBtn, &ftFileBtn, &ftLabel }) addChildComponent (*c);
 
     addAndMakeVisible (modeBox);
     modeBox.onChange = [this]
@@ -528,7 +552,7 @@ juce::Component* RackPanel::customPage (int type)
         case kf::FxType::Distortion: case kf::FxType::BitCrush: case kf::FxType::Clipper: case kf::FxType::Compressor: case kf::FxType::Delay: case kf::FxType::Chorus:
         case kf::FxType::Flanger: case kf::FxType::Phaser: case kf::FxType::Tremolo: case kf::FxType::Reverb: case kf::FxType::Saturator: case kf::FxType::Waveshaper:
         case kf::FxType::Unison: case kf::FxType::Plasma: case kf::FxType::Granular: case kf::FxType::Warp: case kf::FxType::Filterbank: case kf::FxType::Console:
-        case kf::FxType::Convolution: case kf::FxType::CloudSeed: case kf::FxType::Waveguide: case kf::FxType::Spectral: return scopePanel.get();
+        case kf::FxType::Convolution: case kf::FxType::CloudSeed: case kf::FxType::Waveguide: case kf::FxType::Spectral: case kf::FxType::FilterTable: return scopePanel.get();
         default: return nullptr;
     }
 }
@@ -618,6 +642,7 @@ void RackPanel::refresh()
         modeBox.setSelectedId (x.mode + 1, juce::dontSendNotification);
         irLabel.setText (x.irName.empty() ? juce::String ("no impulse response chosen") : juce::String (x.irName).fromLastOccurrenceOf ("/", false, false), juce::dontSendNotification);
         irClearBtn.setEnabled (! x.irName.empty());
+        ftLabel.setText (x.data.empty() ? juce::String ("built-in table, 16 frames") : "own table, " + juce::String (kf::fxextra::ftFrameCount (x.data)) + " frames", juce::dontSendNotification);
         for (int i = 0; i < kf::kFxParams; ++i) { knobs[(size_t) i].s.setValue (x.p[(size_t) i], juce::dontSendNotification); knobs[(size_t) i].s.updateText(); }
         mixKnob.s.setValue (x.mix, juce::dontSendNotification);   mixKnob.s.updateText();
         trimKnob.s.setValue (x.trimDb, juce::dontSendNotification); trimKnob.s.updateText();
@@ -654,6 +679,14 @@ void RackPanel::resized()
     irClearBtn.setBounds (mrow.removeFromLeft (84)); mrow.removeFromLeft (10);
     irLabel.setBounds (mrow);
     for (auto* ctl : std::initializer_list<juce::Component*> { &irBtn, &irClearBtn, &irLabel }) ctl->setVisible (have && shownType == (int) kf::FxType::Convolution);
+    {
+        auto fr = pageCard.reduced (16, 0).withTrimmedTop (38).removeFromTop (28);
+        fr.removeFromLeft (182);
+        ftEditBtn.setBounds (fr.removeFromLeft (112)); fr.removeFromLeft (6);
+        ftFileBtn.setBounds (fr.removeFromLeft (112)); fr.removeFromLeft (10);
+        ftLabel.setBounds (fr);
+        for (auto* ctl : std::initializer_list<juce::Component*> { &ftEditBtn, &ftFileBtn, &ftLabel }) ctl->setVisible (have && shownType == (int) kf::FxType::FilterTable);
+    }
     c.removeFromTop (10);
     c.removeFromBottom (12);
     auto* page = have ? customPage (shownType) : nullptr;
@@ -2418,6 +2451,23 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     synthPanel->openVaultPick = [this] (std::function<bool (const juce::String&)> pickFn) { openOverlay (kfui::ManagerOverlay::Vault, 0, std::move (pickFn)); };
     synthPanel->openWtEditor = [this] (int layer) { openWtEditor (layer); };
     addChildComponent (wtEditor);
+    addChildComponent (ftEditor);
+    ftEditor.onCommit = [this] (const std::vector<float>& t) { proc.setRackFilterTable (ftLayer, ftFx, t); };
+    ftEditor.onSave = [this] (const juce::String& label) { proc.saveRackFilterTableToVault (ftLayer, ftFx, label); };
+    ftEditor.onVault = [this] (bool spectrum)
+    {
+        openOverlay (kfui::ManagerOverlay::Vault, 0, [this, spectrum] (const juce::String& id)
+        {
+            const bool ok = proc.loadRackFilterTableFromVault (ftLayer, ftFx, id, spectrum);
+            if (ok) juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<CetanuEditor> (this)] { if (safe != nullptr) safe->openFtEditor (safe->ftLayer, safe->ftFx); });
+            return ok;
+        });
+    };
+    ftEditor.onClose = [this] (const std::vector<float>&)
+    {
+        juce::Component::SafePointer<CetanuEditor> safe (this);
+        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->refreshFromPatch(); });
+    };
     wtEditor.onCommit = [this] (const std::vector<std::vector<float>>& frames) { proc.setSlotWavetableFrames (wtEditorSlot, frames); };
     wtEditor.onSave = [this] (const juce::String& label)
     {
@@ -2433,6 +2483,8 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     fxPage.addAndMakeVisible (masterFx);
     rackPanel = std::make_unique<kfui::RackPanel> (proc);
     rackPanel->openMod = openMod;
+    rackPanel->openFtEditor = [this] (int layer, int fx) { openFtEditor (layer, fx); };
+    rackPanel->openFtVault = [this] (bool, std::function<bool (const juce::String&)> pickFn) { openOverlay (kfui::ManagerOverlay::Vault, 0, std::move (pickFn)); };
     rackPanel->openIrVault = [this] (std::function<bool (const juce::String&)> pickFn) { openOverlay (kfui::ManagerOverlay::Vault, 0, std::move (pickFn)); };
     fxPage.addAndMakeVisible (*rackPanel);
     rackBox.addItem ("Master chain", 1);
@@ -2545,6 +2597,18 @@ void CetanuEditor::openOverlay (kfui::ManagerOverlay::Kind kind, int targetSlot,
     addAndMakeVisible (*overlay);
     overlay->setBounds (getLocalBounds());
     overlay->toFront (true);
+}
+
+void CetanuEditor::openFtEditor (int layer, int fx)
+{
+    ftLayer = layer; ftFx = fx;
+    const auto& rk = layer < 0 ? proc.getPatch().masterRack : proc.getPatch().slots[(size_t) juce::jlimit (0, kf::kMaxSlots - 1, layer)].rack;
+    if (fx < 0 || fx >= rk.count || rk.slots[(size_t) fx].type != kf::FxType::FilterTable) return;
+    const auto& x = rk.slots[(size_t) fx];
+    ftEditor.setBounds (getLocalBounds());
+    ftEditor.open (kf::fxextra::ftTable (x.data), 2.0f + 12.0f * x.p[3], x.mode == 1 ? 1 : 0, x.data.empty() ? juce::String ("built-in") : juce::String ("own table"));
+    ftEditor.setPosition (x.p[2]);
+    ftEditor.toFront (true);
 }
 
 void CetanuEditor::openWtEditor (int slot)
@@ -2812,4 +2876,6 @@ void CetanuEditor::resized()
 
     if (overlay != nullptr) overlay->setBounds (getLocalBounds());
     wtEditor.setBounds (getLocalBounds());
+    ftEditor.setBounds (getLocalBounds());
+    ftEditor.setBounds (getLocalBounds());
 }

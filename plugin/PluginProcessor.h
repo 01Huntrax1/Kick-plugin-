@@ -119,6 +119,10 @@ public:
     bool loadVaultFileIntoSlot (int slot, const juce::String& vaultName);
     // Convolution impulse response from the Sound Vault: layer -1 = the master rack, an empty name clears it; switches the effect to User IR
     bool setRackIr (int layer, int fxIndex, const juce::String& vaultName);
+    // Filter Table effect: the table (frames * 256 values, empty = the built-in one), a vault file read as spectra or as plain curves, and a save into the vault
+    bool setRackFilterTable (int layer, int fxIndex, const std::vector<float>& table, bool undoable = true);
+    bool loadRackFilterTableFromVault (int layer, int fxIndex, const juce::String& vaultName, bool asSpectrum);
+    juce::String saveRackFilterTableToVault (int layer, int fxIndex, const juce::String& label);
     // Wavetable source: load a vault file as the table of a layer (switches the layer to the Wavetable model);
     // an empty name goes back to the built-in table.
     bool setSlotWavetable (int slot, const juce::String& vaultName);

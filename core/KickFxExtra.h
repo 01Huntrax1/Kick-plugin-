@@ -56,6 +56,21 @@ void curveBake (std::vector<CurveNode> nodes, std::vector<float>& data);        
 float curveAt (const std::vector<float>& table, float x01);                                       // smooth (Catmull-Rom) value 0..1 at a position over the kick
 void curvePreset (int index, std::vector<float>& table);                                           // 64 points
 const char* curvePresetName (int index);
+// Filter Table (after njohrr / Kilohearts): a frame of a table is the frequency response, applied by an FFT filter (zero phase).
+// FxSlot::data = [frames (1..32), frames * 256 values -1..1]; empty = the 16 built-in frames. A value v is the gain along 'range' octaves
+// around the cutoff (Linear: (v+1)/2, dB: -60 dB at -1 .. 0 dB at +1). Params: CUTOFF, RESO, FRAME, RANGE, TILT, GAIN.
+constexpr int kFtPoints = 256, kFtMaxFrames = 32, kFtBuiltin = 16;
+constexpr float kFtSpectrumRange = 9.0f;                      // octaves a spectrum loaded from a wavetable covers (harmonic 24 = cutoff)
+int ftFrameCount (const std::vector<float>& data);            // frames of the table of a slot (16 for the built-in table)
+std::vector<float> ftTable (const std::vector<float>& data);  // all frames, frames * 256 values (built-in when data is empty)
+std::vector<float> ftBuiltinTable();
+// a wavetable (mono, frames of frameLen samples) read as spectra, frame by frame: harmonic magnitudes along the log axis (Filter Table compatible)
+std::vector<float> ftFromSpectrum (const std::vector<float>& mono, int frameLen, int maxFrames = kFtMaxFrames);
+// a file read as plain curves: cut into frames of frameLen samples, each resampled to 256 points
+std::vector<float> ftFromCurves (const std::vector<float>& mono, int frameLen, int maxFrames = kFtMaxFrames);
+std::vector<float> ftToAudio (const std::vector<float>& table);   // frames * 256 -> frames of 2048 samples (stretched), for a wav file in the vault
+void ftPack (std::vector<float>& data, const std::vector<float>& table);   // writes [frames, values] (rounded to 1/1000)
+float ftGainAt (const std::vector<float>& table, int frames, int law, float pos, float x01);   // linear or dB gain of the table at a position (0..1) and along the axis (0..1)
 std::string paramText (FxType t, int mode, int param, float normalised);
 void setDefaults (FxSlot& s);
 // Impulse response of one of the generated Convolution rooms (mode 0..7), peak normalised. Also used for the factory impulses.

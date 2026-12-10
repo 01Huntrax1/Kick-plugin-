@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "KickWt.h"
+#include "KickFxExtra.h"
 #include "PluginFactory.h"
 #include "PluginEditor.h"
 
@@ -645,6 +646,47 @@ bool CetanuProcessor::loadFileIntoSlot (int slot, const juce::File& file)
 {
     const auto name = importToVault (file);
     return name.isNotEmpty() && loadVaultFileIntoSlot (slot, name);
+}
+
+bool CetanuProcessor::setRackFilterTable (int layer, int fxIndex, const std::vector<float>& table, bool undoable)
+{
+    if (layer < -1 || layer >= kf::kMaxSlots) return false;
+    bool ok = false;
+    edit ([&] (kf::KickPatch& p)
+    {
+        auto& rk = layer < 0 ? p.masterRack : p.slots[(size_t) layer].rack;
+        if (fxIndex < 0 || fxIndex >= rk.count || rk.slots[(size_t) fxIndex].type != kf::FxType::FilterTable) return;
+        auto& x = rk.slots[(size_t) fxIndex];
+        if (table.empty()) x.data.clear(); else kf::fxextra::ftPack (x.data, table);
+        ok = true;
+    }, undoable);
+    return ok;
+}
+
+bool CetanuProcessor::loadRackFilterTableFromVault (int layer, int fxIndex, const juce::String& vaultName, bool asSpectrum)
+{
+    auto data = getVaultSample (vaultName);
+    if (data == nullptr || data->mono.size() < 16) return false;
+    const size_t n = data->mono.size();
+    const int fl = n % 2048 == 0 ? 2048 : n % 4096 == 0 ? 4096 : n % 1024 == 0 ? 1024 : n % 512 == 0 ? 512 : n % 256 == 0 ? 256 : (int) std::min<size_t> (n, 2048);
+    const auto t = asSpectrum ? kf::fxextra::ftFromSpectrum (data->mono, fl) : kf::fxextra::ftFromCurves (data->mono, fl);
+    return ! t.empty() && setRackFilterTable (layer, fxIndex, t);
+}
+
+juce::String CetanuProcessor::saveRackFilterTableToVault (int layer, int fxIndex, const juce::String& label)
+{
+    if (layer < -1 || layer >= kf::kMaxSlots) return {};
+    const auto& rk = layer < 0 ? patch.masterRack : patch.slots[(size_t) layer].rack;
+    if (fxIndex < 0 || fxIndex >= rk.count || rk.slots[(size_t) fxIndex].type != kf::FxType::FilterTable) return {};
+    const auto audio = kf::fxextra::ftToAudio (kf::fxextra::ftTable (rk.slots[(size_t) fxIndex].data));
+    auto name = juce::File::createLegalFileName (label.trim());
+    if (name.isEmpty()) name = "My filter table";
+    auto dir = getSamplesFolder().getChildFile ("Wavetables").getChildFile ("User");
+    dir.createDirectory();
+    auto f = dir.getChildFile (name + ".wav");
+    for (int i = 2; f.existsAsFile() && i < 1000; ++i) f = dir.getChildFile (name + " " + juce::String (i) + ".wav");
+    if (! kf::writeWav24 (f.getFullPathName().toStdString(), audio, 44100)) return {};
+    return "samples/Wavetables/User/" + f.getFileName();
 }
 
 bool CetanuProcessor::setSlotWavetable (int slot, const juce::String& vaultName)

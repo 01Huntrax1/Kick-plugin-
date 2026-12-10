@@ -491,7 +491,7 @@ void runModulated (const FxSlot& s, const ModBank& bank, std::vector<float>& buf
         path[b] = path[b - 1] + step;
     }
     const bool heavy = s.type == FxType::Reverb || s.type == FxType::CloudSeed || s.type == FxType::Convolution
-                       || s.type == FxType::Granular || s.type == FxType::Spectral || s.type == FxType::Warp;
+                       || s.type == FxType::Granular || s.type == FxType::Spectral || s.type == FxType::Warp || s.type == FxType::FilterTable;
     const int maxAnchors = heavy ? 5 : 12;
     int K = 1;
     if (path.back() > 1e-4 && nb > 1) K = std::min (maxAnchors, 2 + (int) std::ceil (path.back() / 0.08));

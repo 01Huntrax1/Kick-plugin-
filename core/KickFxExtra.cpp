@@ -130,6 +130,10 @@ const XType kX[kCount] =
       { { "DEPTH", 'p', 0, 0, "", 0.35f }, { "TIME", 'p', 0, 0, "", 1.0f }, { "X-LOW", 'h', 40, 400, "", 0.477f },
         { "X-HIGH", 'h', 1000, 10000, "", 0.398f }, {}, {} },
       0, {}, 1.0f },
+    { "Filter Table", "Filter / EQ", 6,
+      { { "CUTOFF", 'h', 20, 20000, "", 0.4f }, { "RESO", 'p', 0, 0, "", 0.0f }, { "FRAME", 'p', 0, 0, "", 0.0f },
+        { "RANGE", 'l', 2, 14, "oct", 0.5833f }, { "TILT", 'l', -100, 100, "%", 0.5f }, { "GAIN", 'd', -12, 12, "", 0.5f } },
+      2, { "Linear", "dB" }, 1.0f },
 };
 
 // the 16 trance gate patterns of the tremolo (# open, + 45 %, . closed)
@@ -2184,6 +2188,200 @@ void setDefaults (FxSlot& s)
     }
 }
 
+
+// ------------------------------------------------------------ Filter Table --
+std::vector<float> ftBuiltinTable()
+{
+    std::vector<float> t ((size_t) kFtBuiltin * kFtPoints);
+    auto sig = [] (float z) { return 1.0f / (1.0f + std::exp (z)); };
+    auto gauss = [] (float o, float c) { return std::exp (-(o - c) * (o - c) * 2.0f); };
+    for (int f = 0; f < kFtBuiltin; ++f)
+        for (int i = 0; i < kFtPoints; ++i)
+        {
+            const float o = ((float) i / (float) (kFtPoints - 1) - 0.5f) * 8.0f;
+            float g = 1.0f;
+            switch (f)
+            {
+                case 0: g = sig (o * 2.0f); break;
+                case 1: g = sig (o * 6.0f); break;
+                case 2: g = std::exp (-o * o * 0.5f); break;
+                case 3: g = std::exp (-o * o * 3.0f); break;
+                case 4: g = sig (-o * 6.0f); break;
+                case 5: g = sig (-o * 2.0f); break;
+                case 6: g = 1.0f - std::exp (-o * o * 3.0f); break;
+                case 7: g = std::min (1.0f, sig (o * 3.0f) + 0.9f * std::exp (-o * o * 8.0f)); break;
+                case 8: g = 0.5f + 0.5f * std::cos (o * 6.2831853f); break;
+                case 9: g = 0.5f + 0.5f * std::cos (o * 12.566371f); break;
+                case 10: g = std::min (1.0f, gauss (o, -1.6f) + gauss (o, -0.3f)); break;
+                case 11: g = std::min (1.0f, gauss (o, -1.9f) + gauss (o, 0.7f)); break;
+                case 12: g = std::min (1.0f, gauss (o, -2.4f) + gauss (o, 1.0f)); break;
+                case 13: g = std::min (1.0f, gauss (o, -1.5f) + gauss (o, -0.6f)); break;
+                case 14: g = std::min (1.0f, gauss (o, -2.2f) + gauss (o, -0.9f)); break;
+                default: g = sig (-o * 0.8f); break;
+            }
+            t[(size_t) (f * kFtPoints + i)] = clampf (g * 2.0f - 1.0f, -1.0f, 1.0f);
+        }
+    return t;
+}
+
+int ftFrameCount (const std::vector<float>& data)
+{
+    if (data.size() < 1 + (size_t) kFtPoints) return kFtBuiltin;
+    const int n = (int) data[0];
+    return n >= 1 && n <= kFtMaxFrames && data.size() >= 1 + (size_t) n * kFtPoints ? n : kFtBuiltin;
+}
+
+std::vector<float> ftTable (const std::vector<float>& data)
+{
+    if (data.size() >= 1 + (size_t) kFtPoints)
+    {
+        const int n = (int) data[0];
+        if (n >= 1 && n <= kFtMaxFrames && data.size() >= 1 + (size_t) n * kFtPoints)
+            return std::vector<float> (data.begin() + 1, data.begin() + 1 + (size_t) n * kFtPoints);
+    }
+    return ftBuiltinTable();
+}
+
+void ftPack (std::vector<float>& data, const std::vector<float>& table)
+{
+    const int n = std::min (kFtMaxFrames, std::max (1, (int) (table.size() / kFtPoints)));
+    data.assign (1 + (size_t) n * kFtPoints, 0.0f);
+    data[0] = (float) n;
+    for (size_t i = 0; i < (size_t) n * kFtPoints; ++i) data[1 + i] = std::round (clampf (table[i], -1.0f, 1.0f) * 1000.0f) / 1000.0f;
+}
+
+std::vector<float> ftFromSpectrum (const std::vector<float>& mono, int frameLen, int maxFrames)
+{
+    const int total = (int) mono.size();
+    const int fl = std::max (16, std::min (frameLen, total));
+    const int nF = std::max (1, total / fl), take = std::min (std::min (nF, maxFrames), kFtMaxFrames);
+    std::vector<float> out;
+    for (int t = 0; t < take; ++t)
+    {
+        const int f = take == 1 ? 0 : (int) std::lround ((double) t * (nF - 1) / (take - 1));
+        const int len = std::min (fl, total - f * fl);
+        int n = 2048; while (n < len && n < 8192) n <<= 1;
+        std::vector<Cx> a ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            const double p = (double) i * len / n; const int i0 = (int) p, i1 = std::min (i0 + 1, len - 1);
+            const double x0 = mono[(size_t) (f * fl + i0)], x1 = mono[(size_t) (f * fl + i1)];
+            a[(size_t) i] = Cx (x0 + (x1 - x0) * (p - i0), 0.0);
+        }
+        fft (a, false);
+        const int nh = n / 2;
+        std::vector<double> mag ((size_t) nh + 1, 0.0);
+        for (int k = 1; k <= nh; ++k) mag[(size_t) k] = std::abs (a[(size_t) k]) * 2.0 / n;
+        std::vector<double> g (kFtPoints, 0.0);
+        const double halfBand = 0.2, center = 24.0;
+        double peak = 0.0;
+        for (int i = 0; i < kFtPoints; ++i)
+        {
+            const double o = ((double) i / (kFtPoints - 1) - 0.5) * kFtSpectrumRange;
+            const double lo = center * std::pow (2.0, o - halfBand), hi = center * std::pow (2.0, o + halfBand), c0 = center * std::pow (2.0, o);
+            const int k0 = std::max (1, (int) std::ceil (lo)), k1 = std::min (nh, (int) std::floor (hi));
+            double v = 0.0;
+            if (k1 >= k0) { for (int k = k0; k <= k1; ++k) v = std::max (v, mag[(size_t) k] * (1.0 - 0.7 * std::fabs (std::log2 (k / c0)) / halfBand)); }
+            else { const int k = std::min (std::max ((int) c0, 1), nh - 1); const double fr = std::min (std::max (c0 - k, 0.0), 1.0); v = mag[(size_t) k] + (mag[(size_t) k + 1] - mag[(size_t) k]) * fr; }
+            g[(size_t) i] = v; peak = std::max (peak, v);
+        }
+        for (int i = 0; i < kFtPoints; ++i) out.push_back (peak > 1.0e-9 ? (float) (2.0 * g[(size_t) i] / peak - 1.0) : -1.0f);
+    }
+    return out;
+}
+
+std::vector<float> ftFromCurves (const std::vector<float>& mono, int frameLen, int maxFrames)
+{
+    const int total = (int) mono.size();
+    const int fl = std::max (16, std::min (frameLen, total));
+    const int nF = std::max (1, total / fl), take = std::min (std::min (nF, maxFrames), kFtMaxFrames);
+    std::vector<float> out;
+    for (int t = 0; t < take; ++t)
+    {
+        const int f = take == 1 ? 0 : (int) std::lround ((double) t * (nF - 1) / (take - 1));
+        const int len = std::min (fl, total - f * fl);
+        for (int i = 0; i < kFtPoints; ++i)
+        {
+            const double p = (double) i * (len - 1) / (kFtPoints - 1); const int i0 = (int) p, i1 = std::min (i0 + 1, len - 1);
+            const float x0 = mono[(size_t) (f * fl + i0)], x1 = mono[(size_t) (f * fl + i1)];
+            out.push_back (clampf (x0 + (x1 - x0) * (float) (p - i0), -1.0f, 1.0f));
+        }
+    }
+    return out;
+}
+
+std::vector<float> ftToAudio (const std::vector<float>& table)
+{
+    const int n = (int) (table.size() / kFtPoints);
+    std::vector<float> out;
+    for (int f = 0; f < n; ++f)
+        for (int i = 0; i < 2048; ++i)
+        {
+            const double p = (double) i * (kFtPoints - 1) / 2047.0; const int i0 = (int) p, i1 = std::min (i0 + 1, kFtPoints - 1);
+            const float x0 = table[(size_t) (f * kFtPoints + i0)], x1 = table[(size_t) (f * kFtPoints + i1)];
+            out.push_back (x0 + (x1 - x0) * (float) (p - i0));
+        }
+    return out;
+}
+
+float ftGainAt (const std::vector<float>& table, int frames, int law, float pos, float x01)
+{
+    if (frames < 1) return 1.0f;
+    const float fp = clampf (pos, 0.0f, 1.0f) * (float) (frames - 1);
+    const int f0 = (int) fp, f1 = std::min (f0 + 1, frames - 1);
+    const float ff = fp - (float) f0;
+    const float x = clampf (x01, 0.0f, 1.0f) * (float) (kFtPoints - 1);
+    const int i0 = (int) x, i1 = std::min (i0 + 1, kFtPoints - 1);
+    const float xf = x - (float) i0;
+    const float* A = table.data() + (size_t) f0 * kFtPoints;
+    const float* B = table.data() + (size_t) f1 * kFtPoints;
+    const float a = A[i0] + (A[i1] - A[i0]) * xf, c = B[i0] + (B[i1] - B[i0]) * xf;
+    const float v = a + (c - a) * ff;
+    return law == 0 ? v * 0.5f + 0.5f : std::pow (10.0f, (v - 1.0f) * 1.5f);
+}
+
+void fxFilterTable (const FxSlot& s, const Param& P, std::vector<float>& b, double sr)
+{
+    constexpr int W = 1024, HOP = 256, BINS = W / 2 + 1;
+    const int N = (int) b.size();
+    const float lfc = std::log2 (std::max (P (0), 1.0f));
+    const float ex = std::pow (2.0f, P.n (1) * 3.0f);
+    const float pos = P.n (2);
+    const float width = P (3);
+    const float tilt = P (4) / 100.0f;
+    const float og = std::pow (10.0f, P (5) / 20.0f);
+    const int law = s.mode == 1 ? 1 : 0;
+    const auto table = ftTable (s.data);
+    const int frames = (int) (table.size() / kFtPoints);
+    // gain per bin: the frame is a curve along log2 (f / cutoff) / range around its middle
+    std::vector<float> G (BINS);
+    const float binHz = (float) sr / (float) W;
+    for (int k = 0; k < BINS; ++k)
+    {
+        const float f = std::max ((float) k, 1.0f) * binHz;
+        const float oct = std::log2 (f) - lfc;
+        float g = std::max (ftGainAt (table, frames, law, pos, clampf (0.5f + oct / width, 0.0f, 1.0f)), 0.0f);
+        if (ex > 1.001f) g = std::pow (g, ex);
+        if (tilt != 0.0f) g *= std::pow (2.0f, tilt * oct);
+        G[(size_t) k] = g * og;
+    }
+    // STFT (1024, hop 256, Hann, zero phase); the whole buffer is known, so there is no latency
+    std::vector<float> in ((size_t) N + 2 * W, 0.0f), out ((size_t) N + 2 * W, 0.0f), win (W);
+    for (int i = 0; i < N; ++i) in[(size_t) i + W] = b[(size_t) i];   // padded in front so that the start is covered by all four frames
+    for (int i = 0; i < W; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (kTwoPi * ((float) i + 0.5f) / (float) W);
+    std::vector<Cx> fr (W);
+    for (int pos0 = 0; pos0 + W <= (int) in.size(); pos0 += HOP)
+    {
+        for (int i = 0; i < W; ++i) fr[(size_t) i] = Cx (in[(size_t) (pos0 + i)] * win[(size_t) i], 0.0);
+        fft (fr, false);
+        for (int k = 0; k < W; ++k) fr[(size_t) k] *= G[(size_t) (k <= W / 2 ? k : W - k)];
+        fft (fr, true);
+        for (int i = 0; i < W; ++i) out[(size_t) (pos0 + i)] += (float) fr[(size_t) i].real() * win[(size_t) i];
+    }
+    const float norm = 1.0f / 1.5f;
+    for (int i = 0; i < N; ++i) b[(size_t) i] = out[(size_t) i + W] * norm;
+}
+
 void run (const FxSlot& s, std::vector<float>& b, double sr)
 {
     if (b.empty()) return;
@@ -2215,6 +2413,7 @@ void run (const FxSlot& s, std::vector<float>& b, double sr)
         case FxType::CurveShaper: fxCurveShaper (s, P, b, sr); break;
         case FxType::Finisher:    fxFinisher (s, P, b, sr); break;
         case FxType::Multiband:   fxMultiband (s, P, b, sr); break;
+        case FxType::FilterTable: fxFilterTable (s, P, b, sr); break;
         default: break;
     }
     for (auto& v : b) if (! std::isfinite (v)) v = 0.0f;

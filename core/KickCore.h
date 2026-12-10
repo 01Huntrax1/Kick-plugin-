@@ -106,7 +106,7 @@ enum class FxType : int
     Distortion = 0, BitCrush, Filter, Eq, Transient, Compressor, Comb, Clipper,
     Delay, Chorus, Flanger, Phaser, Tremolo, Reverb, Saturator, Waveshaper, Unison, Plasma,
     Granular, Warp, Filterbank, Console, Convolution, CloudSeed, Waveguide, Spectral,
-    Equalizer, Filters, TransientShaper, CurveShaper, Finisher, Multiband,
+    Equalizer, Filters, TransientShaper, CurveShaper, Finisher, Multiband, FilterTable,
     Count
 };
 

@@ -1452,7 +1452,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                     x.data.clear();
                     std::stringstream ds (v);
                     std::string tok;
-                    while (std::getline (ds, tok, ',') && x.data.size() < 256) x.data.push_back (std::strtof (tok.c_str(), nullptr));
+                    while (std::getline (ds, tok, ',') && x.data.size() < 9000) x.data.push_back (std::strtof (tok.c_str(), nullptr));
                 }
                 else if (k == "mode") x.mode = std::min (std::max (iv, 0), 47);
                 else if (k == "mix") x.mix = clampf ((float) d, 0.0f, 1.0f);

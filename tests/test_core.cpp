@@ -616,6 +616,91 @@ int main()
         auto ln = layer; ln.wt.reset(); ln.wtName.clear();
         CHECK (finiteAll (kf::renderSlot (ln, sr)), "no table: the built-in table plays");
     }
+    {   // Filter Table effect
+        namespace fx = kf::fxextra;
+        const auto built = fx::ftBuiltinTable();
+        CHECK (built.size() == (size_t) fx::kFtBuiltin * fx::kFtPoints, "16 built-in frames");
+        { bool ok = true; for (float v : built) ok = ok && v >= -1.0f && v <= 1.0f; CHECK (ok, "built-in values stay in -1..1"); }
+        CHECK (fx::ftFrameCount ({}) == 16 && fx::ftTable ({}).size() == built.size(), "an empty slot uses the built-in table");
+        // noise through a frame: LP (frame 0) keeps the lows, HP (frame 5) the highs
+        std::vector<float> noise (44100);
+        uint32_t st = 12345; for (auto& v : noise) { st = st * 1664525u + 1013904223u; v = ((float) (st >> 8) / 8388608.0f) - 1.0f; }
+        auto band = [&] (const std::vector<float>& x, float lo, float hi)
+        {
+            const auto sp = kf::fxextra::spectrumAbsDb (x, 44100.0, 64);
+            double acc = 0.0; int n = 0;
+            for (size_t i = 0; i < sp.size(); ++i) { const double f = 20.0 * std::pow (1000.0, (double) i / (double) (sp.size() - 1)); if (f >= lo && f <= hi) { acc += sp[i]; ++n; } }
+            return n ? acc / n : -200.0;
+        };
+        auto runFt = [&] (int frame, int mode, float cutoffN, float range)
+        {
+            kf::Rack r; r.add (kf::FxType::FilterTable);
+            auto& x = r.slots[0];
+            x.p[0] = cutoffN; x.p[2] = (float) frame / 15.0f; x.p[3] = range; x.mode = mode; x.mix = 1.0f;
+            auto buf = noise; kf::processRack (r, buf, 44100.0); return buf;
+        };
+        const float c1k = std::log (1000.0f / 20.0f) / std::log (1000.0f);
+        {
+            const auto lp = runFt (0, 0, c1k, 0.5833f), hp = runFt (5, 0, c1k, 0.5833f);
+            CHECK (finiteAll (lp) && lp.size() == noise.size(), "filter table renders");
+            const double lpLo = band (lp, 60, 200), lpHi = band (lp, 6000, 15000), hpLo = band (hp, 60, 200), hpHi = band (hp, 6000, 15000);
+            CHECK (lpLo - lpHi > 12.0, "a low pass frame keeps the lows (%.1f dB apart)", lpLo - lpHi);
+            CHECK (hpHi - hpLo > 12.0, "a high pass frame keeps the highs (%.1f dB apart)", hpHi - hpLo);
+            const auto lpdb = runFt (0, 1, c1k, 0.5833f);
+            CHECK (finiteAll (lpdb) && band (lpdb, 60, 200) - band (lpdb, 6000, 15000) > 12.0, "dB mode also filters");
+        }
+        {   // a flat table of +1 is transparent, and there is no latency
+            kf::Rack r; r.add (kf::FxType::FilterTable);
+            std::vector<float> tbl (fx::kFtPoints, 1.0f);
+            fx::ftPack (r.slots[0].data, tbl);
+            r.slots[0].p[5] = 0.5f; r.slots[0].mix = 1.0f;
+            std::vector<float> imp (8192, 0.0f); imp[3000] = 1.0f;
+            auto y = imp; kf::processRack (r, y, 44100.0);
+            size_t pk = 0; for (size_t i = 0; i < y.size(); ++i) if (std::fabs (y[i]) > std::fabs (y[pk])) pk = i;
+            CHECK (pk == 3000 && std::fabs (y[pk] - 1.0f) < 0.02f, "a flat table passes the click through on the same sample (%zu, %.3f)", pk, y[pk]);
+        }
+        {   // table position morphs, tilt and reso change the sound
+            const auto a = runFt (0, 0, c1k, 0.5833f), b2 = runFt (8, 0, c1k, 0.5833f);
+            double d = 0.0; for (size_t i = 0; i < a.size(); ++i) d += std::fabs (a[i] - b2[i]);
+            CHECK (d > 100.0, "another frame sounds different (%.0f)", d);
+            kf::Rack r; r.add (kf::FxType::FilterTable); r.slots[0].p[1] = 1.0f; r.slots[0].p[4] = 0.9f;
+            auto y = noise; kf::processRack (r, y, 44100.0);
+            CHECK (finiteAll (y), "reso and tilt render");
+        }
+        {   // tables from files
+            std::vector<float> saw (2048 * 4);
+            for (int f = 0; f < 4; ++f) for (int i = 0; i < 2048; ++i) saw[(size_t) (f * 2048 + i)] = (1.0f - 2.0f * (float) i / 2048.0f) * (0.4f + 0.2f * (float) f);
+            const auto sp = fx::ftFromSpectrum (saw, 2048);
+            CHECK (sp.size() == 4 * (size_t) fx::kFtPoints, "four frames as spectra");
+            float mx = -2, mn = 2; for (float v : sp) { mx = std::max (mx, v); mn = std::min (mn, v); }
+            CHECK (mx > 0.99f && mn >= -1.0f, "a spectrum is normalised per frame (peak %.2f)", mx);
+            const auto cv = fx::ftFromCurves (saw, 2048);
+            CHECK (cv.size() == sp.size() && std::fabs (cv[0] - 1.0f * 0.4f) < 0.02f, "curves keep their shape");
+            std::vector<float> data; fx::ftPack (data, sp);
+            CHECK (fx::ftFrameCount (data) == 4 && fx::ftTable (data).size() == sp.size(), "packed table");
+            CHECK (fx::ftToAudio (sp).size() == 4 * 2048, "export is 2048 samples per frame");
+            kf::KickPatch pt = kf::makeStylePatch (1, 4);
+            pt.slots[0].rack = kf::Rack(); pt.slots[0].rack.add (kf::FxType::FilterTable);
+            pt.slots[0].rack.slots[0].data = data; pt.slots[0].rack.slots[0].mode = 1;
+            kf::KickPatch back;
+            CHECK (kf::deserializePatch (kf::serializePatch (pt), back), "patch with a filter table loads");
+            const auto& bx = back.slots[0].rack.slots[0];
+            CHECK (bx.type == kf::FxType::FilterTable && bx.mode == 1 && fx::ftFrameCount (bx.data) == 4 && bx.data.size() == data.size(), "the table survives save and load");
+            double dd = 0.0; for (size_t i = 0; i < data.size(); ++i) dd = std::max (dd, (double) std::fabs (bx.data[i] - data[i]));
+            CHECK (dd < 1e-3, "table values survive (%.4f)", dd);
+        }
+        {   // an envelope scans the frame
+            kf::KickPatch pt = kf::makeStylePatch (1, 4);
+            auto& L = pt.slots[0];
+            L.rack = kf::Rack(); L.rack.add (kf::FxType::FilterTable);
+            auto plain = kf::renderSlot (L, sr);
+            kf::modAssign (L.rack.slots[0].mods, 0, 2, 1.0f);
+            L.mod.env[0].count = 2; L.mod.env[0].n[1] = { 300.0f, 0.0f, 0.0f };
+            const auto moved = kf::renderSlot (L, sr);
+            double d = 0.0; for (size_t i = 0; i < std::min (plain.size(), moved.size()); ++i) d += std::fabs (plain[i] - moved[i]);
+            CHECK (finiteAll (moved) && d > 0.5, "an envelope moves the frame (%.1f)", d);
+        }
+    }
     {   // kick models
         auto base = kf::makeStylePatch (1, 4);
         std::vector<std::vector<float>> models;

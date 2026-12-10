@@ -5,6 +5,7 @@
 #include "ModViews.h"
 #include "WtView.h"
 #include "WtEditor.h"
+#include "FtEditor.h"
 #include "njo/NjoTheme.h"
 
 #include <array>
@@ -202,6 +203,8 @@ public:
     int getLayer() const { return layer; }
     std::function<void (std::function<bool (const juce::String&)>)> openIrVault;   // asks the editor to show the Sound Vault; the callback gets the picked file
     std::function<void (int layer, int env)> openMod;                               // a chip of the mod strip was clicked
+    std::function<void (int layer, int fx)> openFtEditor;                           // Filter Table: open the table editor
+    std::function<void (bool asSpectrum, std::function<bool (const juce::String&)>)> openFtVault;   // Filter Table: pick a table file from the Sound Vault
     void refresh();
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -235,6 +238,8 @@ private:
     juce::ComboBox modeBox;
     juce::TextButton irBtn { "IR VAULT..." }, irClearBtn { "CLEAR IR" };
     juce::Label irLabel;
+    juce::TextButton ftEditBtn { "EDIT TABLE..." }, ftFileBtn { "TABLE FILE..." };
+    juce::Label ftLabel;
     std::array<Knob, kf::kFxParams> knobs;
     Knob mixKnob, trimKnob;
     ModStrip modStrip;
@@ -414,6 +419,8 @@ public:
     void overlayFolderForTest (const juce::String& rel) { if (overlay != nullptr) overlay->showFolderForTest (rel); }
     void synthSelectForTest (int row) { synthPanel->selectForTest (row); }
     void openWtEditorForTest (int slot) { openWtEditor (slot); }
+    void openFtEditorForTest (int layer, int fx) { openFtEditor (layer, fx); }
+    void closeEditorsForTest() { wtEditor.setVisible (false); ftEditor.setVisible (false); }
     void samplerSlotForTest (int slot) { sampler->setSlot (slot); }
     void showRackForTest (int item) { rackBox.setSelectedId (item + 1, juce::sendNotificationSync); }
     void openOverlayForTest (int kind) { openOverlay (kind == 0 ? kfui::ManagerOverlay::Bank : kfui::ManagerOverlay::Vault, -1); }
@@ -434,6 +441,7 @@ private:
     void addToggle (juce::ToggleButton&, std::unique_ptr<kfui::ButtonAtt>&, const juce::String& text,
                     const juce::String& paramId, juce::Component& parent);
     void openWtEditor (int slot);
+    void openFtEditor (int layer, int fx);
     void openOverlay (kfui::ManagerOverlay::Kind, int targetSlot, std::function<bool (const juce::String&)> pick = nullptr);
     void closeOverlay();
     void savePreset();
@@ -495,6 +503,8 @@ private:
     std::unique_ptr<kfui::ManagerOverlay> overlay;
     kfui::WtEditor wtEditor;
     int wtEditorSlot = 0;
+    kfui::FtEditor ftEditor;
+    int ftLayer = 0, ftFx = 0;
     bool playing = false;
     bool refreshing = false;
 
