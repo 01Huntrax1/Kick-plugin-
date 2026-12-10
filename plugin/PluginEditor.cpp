@@ -2459,7 +2459,11 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
         openOverlay (kfui::ManagerOverlay::Vault, 0, [this, spectrum] (const juce::String& id)
         {
             const bool ok = proc.loadRackFilterTableFromVault (ftLayer, ftFx, id, spectrum);
-            if (ok) juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<CetanuEditor> (this)] { if (safe != nullptr) safe->openFtEditor (safe->ftLayer, safe->ftFx); });
+            if (ok)
+            {
+                juce::Component::SafePointer<CetanuEditor> safe (this);
+                juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->openFtEditor (safe->ftLayer, safe->ftFx); });
+            }
             return ok;
         });
     };
