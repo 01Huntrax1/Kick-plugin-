@@ -488,6 +488,7 @@ void RackPanel::addKnob (Knob& k, std::function<void (kf::FxSlot&, float)> set, 
 void RackPanel::wireMod (Knob& k, int param)
 {
     k.s.canAssign = [this] { return layer >= 0 && sel < rack().count; };
+    k.s.showEnvelope = [this] (int src) { if (openMod && layer >= 0) openMod (layer, src); };
     k.s.assigns = [this, param]
     {
         std::vector<kf::ModAssign> v;
@@ -1255,6 +1256,7 @@ void SynthPanel::addKnob (Knob& k, const juce::String& name, double lo, double h
 void SynthPanel::wireMod (Knob& k, int target)
 {
     k.s.canAssign = [this] { return ! proc.getPatch().slots[(size_t) slot].isSample; };
+    k.s.showEnvelope = [this] (int src) { if (openMod) openMod (slot, src); };
     k.s.assigns = [this, target]
     {
         std::vector<kf::ModAssign> v;

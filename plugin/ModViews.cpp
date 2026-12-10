@@ -70,30 +70,49 @@ void ModSlider::itemDropped (const SourceDetails& d)
 
 void ModSlider::mouseDown (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu() && assigns)
+    if (e.mods.isPopupMenu() && assigns && assign && (! canAssign || canAssign()))
     {
         const auto list = assigns();
-        if (list.empty()) return;
         static const float steps[] = { 1.0f, 0.75f, 0.5f, 0.25f, 0.1f, -0.1f, -0.25f, -0.5f, -0.75f, -1.0f };
+        auto assigned = [&list] (int src) { for (auto& a : list) if (a.src == src) return true; return false; };
         juce::PopupMenu m;
+        // pick an envelope without dragging: ENV 1 .. 10 (the ones already on this knob are ticked, picking one again keeps its amount)
+        juce::PopupMenu pick;
+        for (int i = 0; i < kf::kModEnvs; ++i)
+            pick.addColouredItem (1000 + i, "ENV " + juce::String (i + 1), modColour (i), true, assigned (i));
+        m.addSubMenu ("Assign envelope", pick);
+        if (! list.empty()) m.addSeparator();
         for (size_t i = 0; i < list.size(); ++i)
         {
             juce::PopupMenu sub;
-            for (int s = 0; s < 10; ++s)
-                sub.addItem (1 + (int) i * 100 + s, juce::String (steps[s] > 0 ? "+" : "") + juce::String (juce::roundToInt (steps[s] * 100.0f)) + " %",
-                             true, std::fabs (list[i].amount - steps[s]) < 0.01f);
+            for (int st = 0; st < 10; ++st)
+                sub.addItem (1 + (int) i * 100 + st, juce::String (steps[st] > 0 ? "+" : "") + juce::String (juce::roundToInt (steps[st] * 100.0f)) + " %",
+                             true, std::fabs (list[i].amount - steps[st]) < 0.01f);
             sub.addSeparator();
+            if (showEnvelope) sub.addItem (1 + (int) i * 100 + 98, "Edit envelope " + juce::String (list[i].src + 1));
             sub.addItem (1 + (int) i * 100 + 99, "Remove");
             m.addSubMenu ("ENV " + juce::String (list[i].src + 1) + "   " + (list[i].amount >= 0 ? "+" : "") + juce::String (juce::roundToInt (list[i].amount * 100.0f)) + " %", sub);
         }
+        if (list.size() > 1) { m.addSeparator(); m.addItem (2000, "Remove all envelopes from this knob"); }
         juce::Component::SafePointer<ModSlider> safe (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe, list] (int r)
         {
             if (safe == nullptr || r <= 0) return;
-            const int idx = (r - 1) / 100, code = (r - 1) % 100;
-            if (idx < 0 || idx >= (int) list.size()) return;
-            if (code == 99) { if (safe->unassign) safe->unassign (list[(size_t) idx].src); }
-            else if (code < 10 && safe->assign) safe->assign (list[(size_t) idx].src, steps[code]);
+            if (r >= 1000 && r < 1000 + kf::kModEnvs)
+            {
+                float amount = 0.5f;
+                for (auto& a : list) if (a.src == r - 1000) amount = a.amount;
+                if (safe->assign) safe->assign (r - 1000, amount);
+            }
+            else if (r == 2000) { if (safe->unassign) for (auto& a : list) safe->unassign (a.src); }
+            else
+            {
+                const int idx = (r - 1) / 100, code = (r - 1) % 100;
+                if (idx < 0 || idx >= (int) list.size()) return;
+                if (code == 99) { if (safe->unassign) safe->unassign (list[(size_t) idx].src); }
+                else if (code == 98) { if (safe->showEnvelope) safe->showEnvelope (list[(size_t) idx].src); }
+                else if (code < 10 && safe->assign) safe->assign (list[(size_t) idx].src, steps[code]);
+            }
             safe->repaint();
         });
         return;
