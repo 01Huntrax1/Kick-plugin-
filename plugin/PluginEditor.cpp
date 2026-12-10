@@ -413,6 +413,17 @@ RackPanel::RackPanel (CetanuProcessor& p) : proc (p), ctx (p)
         addKnob (knobs[(size_t) i], [i] (kf::FxSlot& x, float v) { x.p[(size_t) i] = v; }, 0.0, 1.0, 0.001);
     addKnob (mixKnob, [] (kf::FxSlot& x, float v) { x.mix = v; }, 0.0, 1.0, 0.001);
     addKnob (trimKnob, [] (kf::FxSlot& x, float v) { x.trimDb = v; }, -24.0, 12.0, 0.1);
+    for (int i = 0; i < kf::kFxParams; ++i) wireMod (knobs[(size_t) i], i);
+    wireMod (mixKnob, kf::kModParamMix);
+    wireMod (trimKnob, kf::kModParamTrim);
+    modStrip.isUsed = [this] (int src)
+    {
+        if (layer < 0) return false;
+        for (int j = 0; j < rack().count; ++j) for (auto& a : rack().slots[(size_t) j].mods) if (a.src == src) return true;
+        return false;
+    };
+    modStrip.onSelect = [this] (int env) { if (openMod && layer >= 0) openMod (layer, env); };
+    addAndMakeVisible (modStrip);
     mixKnob.l.setText ("MIX", juce::dontSendNotification);
     trimKnob.l.setText ("TRIM", juce::dontSendNotification);
     mixKnob.s.setDoubleClickReturnValue (true, 1.0);
@@ -448,6 +459,28 @@ void RackPanel::addKnob (Knob& k, std::function<void (kf::FxSlot&, float)> set, 
     k.l.setColour (juce::Label::textColourId, theme::dim);
     addAndMakeVisible (k.s);
     addAndMakeVisible (k.l);
+}
+
+void RackPanel::wireMod (Knob& k, int param)
+{
+    k.s.canAssign = [this] { return layer >= 0 && sel < rack().count; };
+    k.s.assigns = [this, param]
+    {
+        std::vector<kf::ModAssign> v;
+        if (layer >= 0 && sel < rack().count)
+            for (auto& a : rack().slots[(size_t) sel].mods) if (a.param == param) v.push_back (a);
+        return v;
+    };
+    k.s.assign = [this, param] (int src, float amount)
+    {
+        const int i = sel;
+        edit ([i, src, param, amount] (kf::Rack& r) { if (i < r.count) kf::modAssign (r.slots[(size_t) i].mods, src, param, amount); });
+    };
+    k.s.unassign = [this, param] (int src)
+    {
+        const int i = sel;
+        edit ([i, src, param] (kf::Rack& r) { if (i < r.count) kf::modRemove (r.slots[(size_t) i].mods, src, param); });
+    };
 }
 
 void RackPanel::edit (std::function<void (kf::Rack&)> fn, bool undoable)
@@ -603,6 +636,8 @@ void RackPanel::resized()
     pageCard = b;
 
     auto btns = juce::Rectangle<int> (listCard.getX() + 10, listCard.getBottom() - 38, listCard.getWidth() - 20, 28);
+    modStrip.setBounds (listCard.getX() + 10, listCard.getBottom() - 72, listCard.getWidth() - 20, 24);
+    modStrip.setVisible (layer >= 0);
     addBtn.setBounds (btns.removeFromLeft (100)); btns.removeFromLeft (6);
     diceBtn.setBounds (btns.removeFromLeft (120)); btns.removeFromLeft (6);
     clearBtn.setBounds (btns);
@@ -1052,6 +1087,25 @@ SynthPanel::SynthPanel (CetanuProcessor& p) : proc (p)
     addKnob (knobs[7], "NOISE COLOR", 0.0, 1.0, 0.001, "", [] (kf::SlotParams& s, float v) { s.noiseColor = v; });
     addKnob (knobs[8], "HARMONIC", 0.0, 1.0, 0.001, "", [] (kf::SlotParams& s, float v) { s.harmonic = v; });
     addKnob (knobs[9], "START PHASE", 0.0, 1.0, 0.001, "", [] (kf::SlotParams& s, float v) { s.startPhase = v; });
+    addKnob (knobs[10], "PITCH", -24.0, 24.0, 0.01, " st", [] (kf::SlotParams& s, float v) { s.pitchSemis = v; });
+    addKnob (knobs[11], "LAYER LEVEL", -60.0, 6.0, 0.1, " dB", [] (kf::SlotParams& s, float v) { s.volumeDb = v; });
+    knobs[10].s.setDoubleClickReturnValue (true, 0.0);
+    knobs[11].s.setDoubleClickReturnValue (true, 0.0);
+    wireMod (knobs[5], kf::SynDrive);
+    wireMod (knobs[6], kf::SynNoise);
+    wireMod (knobs[7], kf::SynColor);
+    wireMod (knobs[8], kf::SynHarmonic);
+    wireMod (knobs[10], kf::SynPitch);
+    wireMod (knobs[11], kf::SynLevel);
+    modStrip.isUsed = [this] (int src)
+    {
+        const auto& sl = proc.getPatch().slots[(size_t) slot];
+        if (sl.mod.uses (src)) return true;
+        for (int j = 0; j < sl.rack.count; ++j) for (auto& a : sl.rack.slots[(size_t) j].mods) if (a.src == src) return true;
+        return false;
+    };
+    modStrip.onSelect = [this] (int env) { if (openMod) openMod (slot, env); };
+    addAndMakeVisible (modStrip);
     rebuild();
 }
 
@@ -1081,6 +1135,27 @@ void SynthPanel::addKnob (Knob& k, const juce::String& name, double lo, double h
     k.l.setColour (juce::Label::textColourId, theme::dim);
     addAndMakeVisible (k.s);
     addAndMakeVisible (k.l);
+}
+
+void SynthPanel::wireMod (Knob& k, int target)
+{
+    k.s.canAssign = [this] { return ! proc.getPatch().slots[(size_t) slot].isSample; };
+    k.s.assigns = [this, target]
+    {
+        std::vector<kf::ModAssign> v;
+        for (auto& a : proc.getPatch().slots[(size_t) slot].mod.synth) if (a.param == target) v.push_back (a);
+        return v;
+    };
+    k.s.assign = [this, target] (int src, float amount)
+    {
+        const int sl = slot;
+        proc.edit ([sl, src, target, amount] (kf::KickPatch& p) { kf::modAssign (p.slots[(size_t) sl].mod.synth, src, target, amount); });
+    };
+    k.s.unassign = [this, target] (int src)
+    {
+        const int sl = slot;
+        proc.edit ([sl, src, target] (kf::KickPatch& p) { kf::modRemove (p.slots[(size_t) sl].mod.synth, src, target); });
+    };
 }
 
 void SynthPanel::rebuild()
@@ -1154,11 +1229,13 @@ void SynthPanel::refresh()
     layerBox.setSelectedId (slot + 1, juce::dontSendNotification);
     sourceBox.setSelectedId (s.isSample ? 2 : 1, juce::dontSendNotification);
     const float a = s.isSample ? 0.4f : 1.0f;   // a sample layer does not use these
-    const float vals[10] = { s.f0, s.f1, s.sweepMs, s.attackMs, s.decayMs, s.drive, s.noise, s.noiseColor, s.harmonic, s.startPhase };
+    const float vals[12] = { s.f0, s.f1, s.sweepMs, s.attackMs, s.decayMs, s.drive, s.noise, s.noiseColor, s.harmonic, s.startPhase, s.pitchSemis, s.volumeDb };
     for (size_t i = 0; i < knobs.size(); ++i)
     {
         knobs[i].s.setValue (vals[i], juce::dontSendNotification);
-        knobs[i].s.setAlpha (a); knobs[i].l.setAlpha (a);
+        const float ai = i >= 10 ? 1.0f : a;
+        knobs[i].s.setAlpha (ai); knobs[i].l.setAlpha (ai);
+        knobs[i].s.repaint();
     }
     repaint();
 }
@@ -1190,18 +1267,23 @@ void SynthPanel::resized()
     sourceBox.setBounds (hdr.removeFromRight (110)); hdr.removeFromRight (8);
     layerBox.setBounds (hdr.removeFromRight (110));
     e.removeFromTop (24);
-    for (int row = 0; row < 2; ++row)
+    for (int row = 0; row < 3; ++row)
     {
-        auto r = e.removeFromTop (150);
+        auto r = e.removeFromTop (128);
         const int kw = r.getWidth() / 5;
         for (int i = 0; i < 5; ++i)
         {
             auto cell = r.removeFromLeft (kw);
+            if (row == 2 && i >= 2)
+            {
+                if (i == 2) modStrip.setBounds (cell.withWidth (kw * 3 - 20).withSizeKeepingCentre (kw * 3 - 20, 26));
+                continue;
+            }
             auto& k = knobs[(size_t) (row * 5 + i)];
             k.l.setBounds (cell.removeFromTop (14));
             k.s.setBounds (cell);
         }
-        e.removeFromTop (12);
+        e.removeFromTop (8);
     }
 }
 
@@ -2089,9 +2171,9 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     auto openVaultFor = [this] (int slot) { openOverlay (kfui::ManagerOverlay::Vault, slot); };
 
     // header
-    static const char* tabNames[4] = { "SOUND", "SYNTH", "SAMPLE", "FX" };
-    static const int tabPage[4] = { 0, 3, 1, 2 };   // page index behind each tab
-    for (int i = 0; i < 4; ++i)
+    static const char* tabNames[5] = { "SOUND", "SYNTH", "SAMPLE", "FX", "MOD" };
+    static const int tabPage[5] = { 0, 3, 1, 2, 4 };   // page index behind each tab
+    for (int i = 0; i < 5; ++i)
     {
         tabs[i].setButtonText (tabNames[i]);
         tabs[i].setClickingTogglesState (false);
@@ -2144,7 +2226,7 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     infoLabel.setColour (juce::Label::textColourId, theme::red);
     addAndMakeVisible (infoLabel);
 
-    for (auto* pg : { &soundPage, &samplerPage, &fxPage, &synthPage }) addAndMakeVisible (*pg);
+    for (auto* pg : { &soundPage, &samplerPage, &fxPage, &synthPage, &modPage }) addAndMakeVisible (*pg);
 
     // ---- sound page
     soundPage.addAndMakeVisible (wave);
@@ -2187,10 +2269,15 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     // ---- synth page
     synthPanel = std::make_unique<kfui::SynthPanel> (proc);
     synthPage.addAndMakeVisible (*synthPanel);
+    modPanel = std::make_unique<kfui::ModPanel> (proc);
+    modPage.addAndMakeVisible (*modPanel);
+    auto openMod = [this] (int layerIdx, int env) { modPanel->setLayer (layerIdx); modPanel->selectEnv (env); showPage (4); };
+    synthPanel->openMod = openMod;
 
     // ---- fx page: rack selector (master chain / one rack per layer), then the chosen rack
     fxPage.addAndMakeVisible (masterFx);
     rackPanel = std::make_unique<kfui::RackPanel> (proc);
+    rackPanel->openMod = openMod;
     rackPanel->openIrVault = [this] (std::function<bool (const juce::String&)> pickFn) { openOverlay (kfui::ManagerOverlay::Vault, 0, std::move (pickFn)); };
     fxPage.addAndMakeVisible (*rackPanel);
     rackBox.addItem ("Master chain", 1);
@@ -2275,9 +2362,11 @@ void CetanuEditor::showPage (int p)
     samplerPage.setVisible (p == 1);
     fxPage.setVisible (p == 2);
     synthPage.setVisible (p == 3);
-    static const int tabPage[4] = { 0, 3, 1, 2 };
-    for (int i = 0; i < 4; ++i) tabs[i].setToggleState (tabPage[i] == p, juce::dontSendNotification);
+    modPage.setVisible (p == 4);
+    static const int tabPage[5] = { 0, 3, 1, 2, 4 };
+    for (int i = 0; i < 5; ++i) tabs[i].setToggleState (tabPage[i] == p, juce::dontSendNotification);
     if (p == 3) synthPanel->refresh();
+    if (p == 4) modPanel->refresh();
     repaint();
 }
 
@@ -2335,6 +2424,7 @@ void CetanuEditor::refreshFromPatch()
     sampler->refresh();
     synthPanel->refresh();
     rackPanel->refresh();
+    modPanel->refresh();
     for (int i = 0; i < kf::kMaxSlots; ++i)
     {
         const int n = proc.getPatch().slots[(size_t) i].rack.count;
@@ -2443,7 +2533,7 @@ void CetanuEditor::resized()
 
     // header: [logo] tabs ... preset bar, meter
     header.removeFromLeft (190);
-    for (auto& t : tabs) { t.setBounds (header.removeFromLeft (86).reduced (0, 3)); header.removeFromLeft (4); }
+    for (auto& t : tabs) { t.setBounds (header.removeFromLeft (78).reduced (0, 3)); header.removeFromLeft (4); }
     meter.setBounds (header.removeFromRight (110).reduced (0, 12));
     header.removeFromRight (8);
     vaultBtn.setBounds (header.removeFromRight (62).reduced (0, 3)); header.removeFromRight (4);
@@ -2487,7 +2577,7 @@ void CetanuEditor::resized()
     keyboard.setBounds (bottom);
     area.removeFromBottom (6);
 
-    for (auto* pg : { &soundPage, &samplerPage, &fxPage, &synthPage }) pg->setBounds (area);
+    for (auto* pg : { &soundPage, &samplerPage, &fxPage, &synthPage, &modPage }) pg->setBounds (area);
     const int W = area.getWidth(), H = area.getHeight();
 
     // ---- sound page (coordinates are page-local; cards are painted in editor space, so remember their global rects)
@@ -2520,6 +2610,7 @@ void CetanuEditor::resized()
     {
         sampler->setBounds (0, 0, W, H);
     synthPanel->setBounds (0, 0, W, H);
+    modPanel->setBounds (0, 0, W, H);
     }
 
     // ---- fx page: selector on top; master cards in editor space for painting, controls in masterFx space

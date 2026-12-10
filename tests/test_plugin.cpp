@@ -104,6 +104,26 @@ int main (int argc, char** argv)
                 ed->showRackForTest (0); ed->showRackForTest (1); shot (pg.second);
             }
         }
+        {   // modulation: assignments on the synth and on an effect, shown on the three pages
+            p.edit ([] (kf::KickPatch& k)
+            {
+                auto& L = k.slots[0];
+                L.isSample = false;
+                L.rack = kf::Rack(); L.rack.add (kf::FxType::Filters); L.rack.add (kf::FxType::Delay);
+                L.rack.slots[0].mode = 4;
+                kf::modAssign (L.rack.slots[0].mods, 0, 0, -0.5f);
+                kf::modAssign (L.rack.slots[0].mods, 2, 1, 0.3f);
+                kf::modAssign (L.rack.slots[1].mods, 4, kf::kModParamMix, 0.4f);
+                kf::modAssign (L.mod.synth, 0, kf::SynDrive, 0.5f);
+                kf::modAssign (L.mod.synth, 1, kf::SynDrive, -0.3f);
+                kf::modAssign (L.mod.synth, 3, kf::SynPitch, 0.35f);
+                L.mod.env[0].count = 4; L.mod.env[0].n[1] = { 40.0f, 0.55f, -0.4f }; L.mod.env[0].n[2] = { 160.0f, 0.2f, 0.3f }; L.mod.env[0].n[3] = { 420.0f, 0.0f, 0.0f };
+            });
+            ed->showRackForTest (0); ed->showRackForTest (1); shot ("mod_fx");
+            ed->showPageForTest (3); shot ("mod_synth");
+            ed->showPageForTest (4); shot ("mod_page");
+            ed->showPageForTest (2);
+        }
         ed->showRackForTest (0);
         ed->showPageForTest (0);
         ed->openOverlayForTest (0); shot ("bank");

@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "FxViews.h"
+#include "ModViews.h"
 #include "njo/NjoTheme.h"
 
 #include <array>
@@ -198,16 +199,18 @@ public:
         sel = 0; refresh(); }
     int getLayer() const { return layer; }
     std::function<void (std::function<bool (const juce::String&)>)> openIrVault;   // asks the editor to show the Sound Vault; the callback gets the picked file
+    std::function<void (int layer, int env)> openMod;                               // a chip of the mod strip was clicked
     void refresh();
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
 
 private:
-    struct Knob { juce::Slider s; juce::Label l; };
+    struct Knob { ModSlider s; juce::Label l; };
     const kf::Rack& rack() const { return layer < 0 ? proc.getPatch().masterRack : proc.getPatch().slots[(size_t) layer].rack; }
     juce::Rectangle<int> rowRect (int i) const;
     void addKnob (Knob&, std::function<void (kf::FxSlot&, float)> set, double lo, double hi, double step);
+    void wireMod (Knob&, int param);                 // makes a knob accept envelopes (param: 0..5, kModParamMix, kModParamTrim)
     void showAddMenu();
     void edit (std::function<void (kf::Rack&)> fn, bool undoable = true);
     juce::Component* customPage (int type);          // the graphical page of an effect, nullptr for the plain knob pages
@@ -232,6 +235,7 @@ private:
     juce::Label irLabel;
     std::array<Knob, kf::kFxParams> knobs;
     Knob mixKnob, trimKnob;
+    ModStrip modStrip;
 };
 
 // The SYNTH page: browser of synth sounds (factory + your own) on the left, the synth settings of the chosen layer on the right.
@@ -246,10 +250,11 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void selectForTest (int row) { list.selectRow (row); }
+    std::function<void (int layer, int env)> openMod;
 
 private:
     struct Item { juce::String category, name; bool user = false; int factoryIndex = -1; };
-    struct Knob { juce::Slider s; juce::Label l; };
+    struct Knob { ModSlider s; juce::Label l; };
     int getNumRows() override { return (int) view.size(); }
     void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
     void selectedRowsChanged (int) override;
@@ -257,6 +262,7 @@ private:
     void addKnob (Knob&, const juce::String& name, double lo, double hi, double step, const juce::String& suffix,
                   std::function<void (kf::SlotParams&, float)> set, double mid = 0.0);
     void audition();
+    void wireMod (Knob&, int target);
 
     CetanuProcessor& proc;
     int slot = 0, previewNote = 60;
@@ -268,7 +274,8 @@ private:
     juce::ListBox list;
     juce::TextButton saveBtn { "SAVE LAYER AS..." }, deleteBtn { "DELETE" }, rollBtn { "ROLL LAYER" };
     juce::ToggleButton autoPlay;
-    std::array<Knob, 10> knobs;
+    std::array<Knob, 12> knobs;
+    ModStrip modStrip;
     juce::Rectangle<int> listCard, editCard;
     std::unique_ptr<juce::AlertWindow> prompt;
 };
@@ -424,7 +431,7 @@ private:
     kfui::LookAndFeel laf;
 
     // header
-    juce::TextButton tabs[4];
+    juce::TextButton tabs[5];
     juce::TextButton prevBtn { "<" }, nextBtn { ">" }, presetName, saveBtn { "SAVE" }, bankBtn { "BANK" }, vaultBtn { "VAULT" };
     kfui::Meter meter;
 
@@ -439,8 +446,9 @@ private:
     juce::Label infoLabel;
 
     // pages
-    juce::Component soundPage, samplerPage, fxPage, synthPage;
+    juce::Component soundPage, samplerPage, fxPage, synthPage, modPage;
     std::unique_ptr<kfui::SynthPanel> synthPanel;
+    std::unique_ptr<kfui::ModPanel> modPanel;
     int page = 0;
 
     // sound page
