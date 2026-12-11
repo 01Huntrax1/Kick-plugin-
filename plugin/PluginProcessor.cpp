@@ -43,9 +43,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout CetanuProcessor::createLayou
     l.add (amount ("chaos", "Chaos", 0.0f, 1.0f, 0.0f));
     l.add (std::make_unique<B> (juce::ParameterID { "keyTrack", 1 }, "Key Track", false));
     l.add (std::make_unique<I> (juce::ParameterID { "root", 1 }, "Root Note", 24, 96, 60));
-    l.add (std::make_unique<F> (juce::ParameterID { "lengthMs", 1 }, "Length", Range (0.0f, 2000.0f, 1.0f, 0.5f), 0.0f,
-                                juce::AudioParameterFloatAttributes().withStringFromValueFunction (
-                                    [] (float v, int) { return v < 0.5f ? juce::String ("Auto") : juce::String ((int) std::lround (v)) + " ms"; })));
     l.add (std::make_unique<B> (juce::ParameterID { "manualRender", 1 }, "Manual Render", false));
     l.add (std::make_unique<B> (juce::ParameterID { "cutAtBeat", 1 }, "Cut At One Beat", true));
     l.add (std::make_unique<B> (juce::ParameterID { "autoGain", 1 }, "Auto Gain", true));
@@ -88,7 +85,6 @@ CetanuProcessor::CetanuProcessor()
     };
     bind ("out",       [] (auto& p, float v) { p.outGainDb = v; },            [] (auto& p) { return p.outGainDb; });
     bind ("bpm",       [] (auto& p, float v) { p.bpm = v; },                  [] (auto& p) { return p.bpm; });
-    bind ("lengthMs",  [] (auto& p, float v) { p.lengthMs = v; },             [] (auto& p) { return p.lengthMs; });
     bind ("cutAtBeat", [] (auto& p, float v) { p.cutAtBeat = v > 0.5f; },     [] (auto& p) { return p.cutAtBeat ? 1.0f : 0.0f; });
     bind ("autoGain",  [] (auto& p, float v) { p.autoGain = v > 0.5f; },      [] (auto& p) { return p.autoGain ? 1.0f : 0.0f; });
     bind ("alignOn",   [] (auto& p, float v) { p.alignOn = v > 0.5f; },       [] (auto& p) { return p.alignOn ? 1.0f : 0.0f; });

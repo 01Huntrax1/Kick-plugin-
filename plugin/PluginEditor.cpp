@@ -204,6 +204,10 @@ SlotRow::SlotRow (CetanuProcessor& p, int index, std::function<void (int)> ov, s
     addBar (stretch, 0.25, 8.0, 0.01, "x", 1.0);
     addBar (fin, 0.0, 400.0, 0.5, " ms");
     addBar (fout, 0.0, 400.0, 0.5, " ms");
+    addBar (len, 0.0, 2000.0, 1.0, " ms", 300.0);
+    len.setTextValueSuffix ({});
+    len.textFromValueFunction = [] (double v) { return v < 0.5 ? juce::String ("Auto") : juce::String ((int) std::lround (v)) + " ms"; };
+    len.setTooltip ("Length of this part. Auto = as long as the part is; otherwise it is cut (with a short fade) at this time");
 
     for (auto* b : { &fx, &dice, &lock, &mute, &solo })
     {
@@ -259,6 +263,7 @@ SlotRow::SlotRow (CetanuProcessor& p, int index, std::function<void (int)> ov, s
     hook (stretch, [] (kf::SlotParams& s, float v) { s.stretch = v; });
     hook (fin, [] (kf::SlotParams& s, float v) { s.fadeInMs = v; });
     hook (fout, [] (kf::SlotParams& s, float v) { s.fadeOutMs = v; });
+    hook (len, [] (kf::SlotParams& s, float v) { s.lengthMs = v; });
 
     source.onChange = [this]
     {
@@ -301,6 +306,8 @@ void SlotRow::refresh (const kf::SlotParams& s)
     stretch.setValue (s.stretch, juce::dontSendNotification);
     fin.setValue (s.fadeInMs, juce::dontSendNotification);
     fout.setValue (s.fadeOutMs, juce::dontSendNotification);
+    len.setValue (s.lengthMs, juce::dontSendNotification);
+    len.updateText();
     lock.setToggleState (s.lock, juce::dontSendNotification);
     mute.setToggleState (s.mute, juce::dontSendNotification);
     solo.setToggleState (s.solo, juce::dontSendNotification);
@@ -311,7 +318,7 @@ void SlotRow::refresh (const kf::SlotParams& s)
     dice.setButtonText (s.isSample ? "E" : "R");
     dice.setTooltip (s.isSample ? "Edit this sample (trim, pitch, stretch)" : "Re-roll this part (keeps its volume)");
     const float a = s.active ? 1.0f : 0.4f;
-    for (auto* c : std::initializer_list<juce::Component*> { &role, &curve, &vol, &pitch, &stretch, &fin, &fout, &dice, &lock, &mute, &solo, &source, &fx })
+    for (auto* c : std::initializer_list<juce::Component*> { &role, &curve, &vol, &pitch, &stretch, &fin, &fout, &len, &dice, &lock, &mute, &solo, &source, &fx })
         c->setAlpha (a);
     role.setColour (juce::ComboBox::textColourId, roleColour (s.role));
     repaint();
@@ -322,7 +329,7 @@ void SlotRow::resized()
     auto r = getLocalBounds().reduced (0, 3);
     auto put = [&r] (juce::Component& c, int w) { c.setBounds (r.removeFromLeft (w)); r.removeFromLeft (gap); };
     put (active, wActive); put (role, wRole); put (vol, wVol); put (pitch, wPitch); put (stretch, wStretch);
-    put (fin, wFin); put (fout, wFout); put (curve, wCurve);
+    put (fin, wFin); put (fout, wFout); put (len, wLen); put (curve, wCurve);
     put (source, wSrc); put (fx, wFx); put (dice, wBtn); put (lock, wBtn); put (mute, wBtn); put (solo, wBtn);
 }
 
@@ -2398,8 +2405,6 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     addKnob (chaos, "CHAOS", "chaos", *this);
     addKnob (bpm, "BPM", "bpm", *this);
     addKnob (root, "ROOT", "root", *this);
-    addKnob (length, "LENGTH", "lengthMs", *this);
-    length.slider.setTooltip ("Length of the kick. Auto = one beat (or ringing out when 'Cut at one beat' is off)");
     addToggle (manualRender, manualRenderAtt, "Manual render", "manualRender", *this);
     manualRender.setTooltip ("Edits only change the patch; press RENDER (or the button next to it) to rebuild the kick. Keeps heavy patches responsive");
     renderBtn.onClick = [this] { proc.renderNow(); };
@@ -2759,7 +2764,7 @@ void CetanuEditor::paint (juce::Graphics& g)
         const int y = slotsHeaderArea.getY();
         auto col = [&] (const char* t, int w) { g.drawText (t, x, y, w, slotsHeaderArea.getHeight(), juce::Justification::centred); x += w + kfui::gap; };
         col ("", kfui::wActive); col ("PART", kfui::wRole); col ("VOLUME", kfui::wVol); col ("PITCH", kfui::wPitch);
-        col ("STRETCH", kfui::wStretch); col ("FADE IN", kfui::wFin); col ("FADE OUT", kfui::wFout); col ("CURVE", kfui::wCurve);
+        col ("STRETCH", kfui::wStretch); col ("FADE IN", kfui::wFin); col ("FADE OUT", kfui::wFout); col ("LENGTH", kfui::wLen); col ("CURVE", kfui::wCurve);
         col ("SOURCE", kfui::wSrc); col ("FX", kfui::wFx); col ("", kfui::wBtn); col ("L", kfui::wBtn); col ("M", kfui::wBtn); col ("S", kfui::wBtn);
     }
     else if (page == 2 && rackBox.getSelectedId() == 1)
@@ -2813,8 +2818,7 @@ void CetanuEditor::resized()
     };
     place (chaos, bar2.removeFromLeft (64)); bar2.removeFromLeft (4);
     place (bpm, bar2.removeFromLeft (64)); bar2.removeFromLeft (4);
-    place (root, bar2.removeFromLeft (64)); bar2.removeFromLeft (4);
-    place (length, bar2.removeFromLeft (64)); bar2.removeFromLeft (12);
+    place (root, bar2.removeFromLeft (64)); bar2.removeFromLeft (12);
     {
         auto rg = bar2.removeFromLeft (120);
         manualRender.setBounds (rg.removeFromTop (28));

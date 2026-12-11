@@ -447,15 +447,16 @@ int main (int argc, char** argv)
         CetanuProcessor p; p.prepareToPlay (44100.0, 512);
         const auto before = p.getRendered();
         p.apvts.getParameter ("manualRender")->setValueNotifyingHost (1.0f);
-        p.edit ([] (kf::KickPatch& k) { k.lengthMs = 300.0f; });
+        p.edit ([] (kf::KickPatch& k) { k.slots[0].volumeDb = -9.0f; });
         CHECK (p.isRenderPending(), "manual mode: edit leaves a render pending");
         CHECK (p.getRendered() == before, "manual mode: the kick is not rebuilt by an edit");
         p.renderNow();
         CHECK (! p.isRenderPending(), "RENDER clears the pending flag");
-        CHECK (p.getRendered() != before && std::abs ((int) p.getRendered()->kick.size() - (int) std::lround (0.3 * 44100.0)) <= 1, "RENDER applies the length");
+        CHECK (p.getRendered() != before, "RENDER builds a new kick");
         p.apvts.getParameter ("manualRender")->setValueNotifyingHost (0.0f);
-        p.edit ([] (kf::KickPatch& k) { k.lengthMs = 150.0f; });
-        CHECK (! p.isRenderPending() && std::abs ((int) p.getRendered()->kick.size() - (int) std::lround (0.15 * 44100.0)) <= 1, "auto mode renders at once");
+        const auto mid = p.getRendered();
+        p.edit ([] (kf::KickPatch& k) { k.slots[0].volumeDb = -3.0f; });
+        CHECK (! p.isRenderPending() && p.getRendered() != mid, "auto mode renders at once");
     }
 
     if (failures == 0) std::printf ("all plugin processor tests passed\n");

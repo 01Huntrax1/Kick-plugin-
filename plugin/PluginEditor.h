@@ -40,9 +40,9 @@ void paintCard (juce::Graphics&, juce::Rectangle<float>, const juce::String& tit
 } // namespace theme
 
 constexpr int rowH = 34, gap = 4;
-constexpr int wActive = 26, wRole = 84, wVol = 84, wPitch = 84, wStretch = 84, wFin = 72, wFout = 72,
+constexpr int wActive = 26, wRole = 78, wVol = 78, wPitch = 78, wStretch = 78, wFin = 64, wFout = 64, wLen = 64,
               wCurve = 82, wBtn = 26, wSrc = 74, wFx = 34;
-constexpr int rowW = wActive + wRole + wVol + wPitch + wStretch + wFin + wFout + wCurve + wSrc + wFx + wBtn * 4 + gap * 13;
+constexpr int rowW = wActive + wRole + wVol + wPitch + wStretch + wFin + wFout + wLen + wCurve + wSrc + wFx + wBtn * 4 + gap * 14;
 
 juce::Colour roleColour (kf::Role r);
 
@@ -104,7 +104,7 @@ private:
     std::function<void (int)> openVault, openSampler, openRack;
     juce::ToggleButton active;
     juce::ComboBox role, curve, source;
-    juce::Slider vol, pitch, stretch, fin, fout;
+    juce::Slider vol, pitch, stretch, fin, fout, len;
     juce::TextButton fx { "FX" }, dice { "R" }, lock { "L" }, mute { "M" }, solo { "S" };
     bool updating = false, dropHover = false;
 };
@@ -461,7 +461,7 @@ private:
     juce::TextButton randomBtn { "RANDOMIZE" }, undoBtn { "UNDO" }, redoBtn { "REDO" },
                      exportBtn { "EXPORT WAV" }, stemsBtn { "EXPORT PARTS" }, playBtn { "PLAY" };
     kfui::DragSource dragSource;
-    Knob chaos, bpm, root, length;
+    Knob chaos, bpm, root;
     juce::ToggleButton manualRender;
     std::unique_ptr<kfui::ButtonAtt> manualRenderAtt;
     juce::TextButton renderBtn { "RENDER" };

@@ -79,4 +79,4 @@ cmake --build build-core && ./build-core/kick_tests
 
 GPL-3.0, see `LICENSE`. `plugin/njo/` is taken from njohrr, which is GPLv3, so the whole plugin is distributed under GPLv3.
 
-**Length and manual render.** The LENGTH knob on the main page sets the kick length (Auto = one beat, or ringing out when *Cut at one beat* is off). *Manual render* switches off the automatic rebuild: edits only change the patch and the RENDER button lights up until you press it. Handy for heavy patches.
+**Length and manual render.** Each part has its own LENGTH column (Auto = as long as the part is, otherwise it is cut with a short fade). *Manual render* switches off the automatic rebuild: edits only change the patch and the RENDER button lights up until you press it. Handy for heavy patches.

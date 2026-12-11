@@ -628,6 +628,17 @@ void finishSlot (std::vector<float>& out, const SlotParams& s, double sr)
 {
     // the layer's own effects come first; fades, declick and levelling follow
     if (s.rack.count > 0) processRack (s.rack, out, sr, &s.mod);
+    if (s.lengthMs > 0.5f)
+    {
+        const size_t len = (size_t) std::max (16.0, (double) s.lengthMs * 0.001 * sr);
+        if (out.size() > len)
+        {
+            out.resize (len);
+            const int cf = (int) std::min ((double) len, 0.004 * sr);
+            for (int i = 0; i < cf; ++i)
+                out[len - 1 - (size_t) i] *= 0.5f - 0.5f * std::cos ((float) kPi * (float) i / (float) std::max (1, cf));
+        }
+    }
     const int n = (int) out.size();
 
     // user fades
@@ -733,8 +744,7 @@ Mixed mixLayers (const std::array<SlotParams, kMaxSlots>& slots, const KickPatch
     }
 
     int length = beatLen;
-    if (p.lengthMs > 0.5f) length = std::min ((int) std::lround ((double) p.lengthMs * 0.001 * sr), (int) (kMaxLayerSeconds * sr));
-    else if (!p.cutAtBeat)
+    if (!p.cutAtBeat)
     {
         length = 0;
         for (int i : used)
@@ -952,14 +962,13 @@ namespace
 std::vector<float> buildKick (const KickPatch& patch, double sr, RenderStats* stats, bool wantStems,
                               std::vector<std::vector<float>>* stemsOut)
 {
-    const int beatLen = patch.lengthMs > 0.5f ? std::max (16, (int) std::lround ((double) patch.lengthMs * 0.001 * sr))
-                                              : (int) std::lround (60.0 / std::max (20.0f, patch.bpm) * sr);
+    const int beatLen = (int) std::lround (60.0 / std::max (20.0f, patch.bpm) * sr);
     auto slots = patch.slots;
 
     Mixed m = mixLayers (slots, patch, sr, beatLen, wantStems);
 
     // Stretch crunch: if the beat would empty early, lengthen the crunch layers.
-    if (patch.stretchCrunch && (patch.cutAtBeat || patch.lengthMs > 0.5f))
+    if (patch.stretchCrunch && patch.cutAtBeat)
     {
         for (int iter = 0; iter < 4; ++iter)
         {
@@ -1002,7 +1011,7 @@ std::vector<float> buildKick (const KickPatch& patch, double sr, RenderStats* st
     }
     // declick the end last: the FX (EQ ringing after clipping) would otherwise leave a step
     {
-        const int fade = std::min ((int) out.size(), (int) (((patch.cutAtBeat || patch.lengthMs > 0.5f) ? 0.005 : 0.002) * sr));
+        const int fade = std::min ((int) out.size(), (int) ((patch.cutAtBeat ? 0.005 : 0.002) * sr));
         for (int k = 0; k < fade; ++k)
             out[out.size() - 1 - (size_t) k] *= 0.5f - 0.5f * std::cos ((float) kPi * (float) k / (float) std::max (1, fade));
     }
@@ -1204,7 +1213,7 @@ std::string serializePatch (const KickPatch& p)
     o.precision (9);
     o << "KF1\n";
     o << "g style=" << p.styleIndex << " seed=" << p.rollSeed << " bpm=" << p.bpm
-      << " cut=" << p.cutAtBeat << " len=" << p.lengthMs << " auto=" << p.autoGain << " out=" << p.outGainDb
+      << " cut=" << p.cutAtBeat << " auto=" << p.autoGain << " out=" << p.outGainDb
       << " align=" << p.alignOn << " blend=" << p.alignBlend << " phase=" << p.phaseAlignOn
       << " scrunch=" << p.stretchCrunch << "\n";
     for (int i = 0; i < kMaxSlots; ++i)
@@ -1217,7 +1226,7 @@ std::string serializePatch (const KickPatch& p)
           << " wttone=" << s.wtTone << " wtmor=" << s.wtMorph << " wtm1=" << s.wtMode[0] << " wtm2=" << s.wtMode[1] << " wtm3=" << s.wtMode[2]
           << " wta1=" << s.wtAmt[0] << " wta2=" << s.wtAmt[1] << " wta3=" << s.wtAmt[2] << " wtuni=" << s.wtUni << " wtdet=" << s.wtDetune << " wtbl=" << s.wtBlend << " color=" << s.noiseColor << " harm=" << s.harmonic << " sph=" << s.startPhase
           << " vol=" << s.volumeDb << " pitch=" << s.pitchSemis << " stretch=" << s.stretch
-          << " fin=" << s.fadeInMs << " fout=" << s.fadeOutMs << " curve=" << (int) s.fadeCurve
+          << " fin=" << s.fadeInMs << " fout=" << s.fadeOutMs << " slen=" << s.lengthMs << " curve=" << (int) s.fadeCurve
           << " lock=" << s.lock << " mute=" << s.mute << " solo=" << s.solo << " flip=" << s.flip
           << " off=" << s.offsetMs << " man=" << s.manualOffset
           << " sst=" << s.sampleStart << " sen=" << s.sampleEnd << " smp=" << s.isSample << " sname=" << encodeToken (s.sampleName) << "\n";
@@ -1346,7 +1355,6 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "seed") r.rollSeed = (uint32_t) std::strtoul (v.c_str(), nullptr, 10);
                 else if (k == "bpm") r.bpm = clampf ((float) d, 20.0f, 400.0f);
                 else if (k == "cut") r.cutAtBeat = iv != 0;
-                else if (k == "len") r.lengthMs = clampf ((float) d, 0.0f, 4000.0f);
                 else if (k == "auto") r.autoGain = iv != 0;
                 else if (k == "out") r.outGainDb = clampf ((float) d, -24.0f, 12.0f);
                 else if (k == "align") r.alignOn = iv != 0;
@@ -1390,6 +1398,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "stretch") s.stretch = clampf ((float) d, 0.25f, 8.0f);
                 else if (k == "fin") s.fadeInMs = clampf ((float) d, 0.0f, 2000.0f);
                 else if (k == "fout") s.fadeOutMs = clampf ((float) d, 0.0f, 2000.0f);
+                else if (k == "slen") s.lengthMs = clampf ((float) d, 0.0f, 4000.0f);
                 else if (k == "curve") s.fadeCurve = (FadeCurve) std::min (std::max (iv, 0), (int) FadeCurve::Count - 1);
                 else if (k == "lock") s.lock = iv != 0;
                 else if (k == "mute") s.mute = iv != 0;
