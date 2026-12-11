@@ -56,7 +56,11 @@ public:
     void edit (const std::function<void (kf::KickPatch&)>& fn, bool undoable = true);
     // like edit (..., false) for drags: the patch changes at once, the (expensive) re-render is coalesced to at most one per ~45 ms
     void editLive (const std::function<void (kf::KickPatch&)>& fn);
-    void flushLive();   // render now if a live edit is still waiting
+    void flushLive();
+    // manual render mode: edits only change the patch, the kick is rebuilt when renderNow() is called
+    bool isManualRender() const;
+    bool isRenderPending() const { return renderDirty; }
+    void renderNow();   // render now if a live edit is still waiting
     void randomizeAll();
     void randomizeSlot (int slot);
     void randomizeFxOnly();
@@ -172,7 +176,7 @@ private:
     void rerender();
     struct LiveTimer : juce::Timer { CetanuProcessor* owner = nullptr; void timerCallback() override { stopTimer(); owner->flushLive(); } };
     LiveTimer liveTimer;
-    bool liveDirty = false;
+    bool liveDirty = false, renderDirty = false, renderForced = false;
     juce::int64 lastLiveRender = 0;
     void pushPatchToParams();
     int resolveSamples (kf::KickPatch&);

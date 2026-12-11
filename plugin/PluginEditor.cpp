@@ -2398,6 +2398,12 @@ CetanuEditor::CetanuEditor (CetanuProcessor& p)
     addKnob (chaos, "CHAOS", "chaos", *this);
     addKnob (bpm, "BPM", "bpm", *this);
     addKnob (root, "ROOT", "root", *this);
+    addKnob (length, "LENGTH", "lengthMs", *this);
+    length.slider.setTooltip ("Length of the kick. Auto = one beat (or ringing out when 'Cut at one beat' is off)");
+    addToggle (manualRender, manualRenderAtt, "Manual render", "manualRender", *this);
+    manualRender.setTooltip ("Edits only change the patch; press RENDER (or the button next to it) to rebuild the kick. Keeps heavy patches responsive");
+    renderBtn.onClick = [this] { proc.renderNow(); };
+    addAndMakeVisible (renderBtn);
     chaos.slider.setTooltip ("Adds random pitch, stretch and FX variations on top of each roll");
     addToggle (hostSync, hostSyncAtt, "Host BPM", "hostSync", *this);
     addToggle (keyTrack, keyTrackAtt, "Key track", "keyTrack", *this);
@@ -2688,6 +2694,8 @@ void CetanuEditor::refreshFromPatch()
     }
     undoBtn.setEnabled (proc.canUndo());
     redoBtn.setEnabled (proc.canRedo());
+    renderBtn.setEnabled (proc.isManualRender());
+    renderBtn.setToggleState (proc.isRenderPending(), juce::dontSendNotification);
 }
 
 void CetanuEditor::timerCallback()
@@ -2695,6 +2703,8 @@ void CetanuEditor::timerCallback()
     meter.setLevel (proc.outPeak.exchange (0.0f));
     undoBtn.setEnabled (proc.canUndo());
     redoBtn.setEnabled (proc.canRedo());
+    renderBtn.setEnabled (proc.isManualRender());
+    renderBtn.setToggleState (proc.isRenderPending(), juce::dontSendNotification);
 }
 
 void CetanuEditor::exportKick()
@@ -2803,7 +2813,14 @@ void CetanuEditor::resized()
     };
     place (chaos, bar2.removeFromLeft (64)); bar2.removeFromLeft (4);
     place (bpm, bar2.removeFromLeft (64)); bar2.removeFromLeft (4);
-    place (root, bar2.removeFromLeft (64)); bar2.removeFromLeft (12);
+    place (root, bar2.removeFromLeft (64)); bar2.removeFromLeft (4);
+    place (length, bar2.removeFromLeft (64)); bar2.removeFromLeft (12);
+    {
+        auto rg = bar2.removeFromLeft (120);
+        manualRender.setBounds (rg.removeFromTop (28));
+        renderBtn.setBounds (rg.removeFromTop (26).reduced (0, 2));
+        bar2.removeFromLeft (10);
+    }
     auto tg = bar2.removeFromLeft (120);
     hostSync.setBounds (tg.removeFromTop (28));
     keyTrack.setBounds (tg.removeFromTop (28));

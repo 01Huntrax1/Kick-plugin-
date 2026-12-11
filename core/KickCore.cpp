@@ -733,7 +733,8 @@ Mixed mixLayers (const std::array<SlotParams, kMaxSlots>& slots, const KickPatch
     }
 
     int length = beatLen;
-    if (!p.cutAtBeat)
+    if (p.lengthMs > 0.5f) length = std::min ((int) std::lround ((double) p.lengthMs * 0.001 * sr), (int) (kMaxLayerSeconds * sr));
+    else if (!p.cutAtBeat)
     {
         length = 0;
         for (int i : used)
@@ -951,13 +952,14 @@ namespace
 std::vector<float> buildKick (const KickPatch& patch, double sr, RenderStats* stats, bool wantStems,
                               std::vector<std::vector<float>>* stemsOut)
 {
-    const int beatLen = (int) std::lround (60.0 / std::max (20.0f, patch.bpm) * sr);
+    const int beatLen = patch.lengthMs > 0.5f ? std::max (16, (int) std::lround ((double) patch.lengthMs * 0.001 * sr))
+                                              : (int) std::lround (60.0 / std::max (20.0f, patch.bpm) * sr);
     auto slots = patch.slots;
 
     Mixed m = mixLayers (slots, patch, sr, beatLen, wantStems);
 
     // Stretch crunch: if the beat would empty early, lengthen the crunch layers.
-    if (patch.stretchCrunch && patch.cutAtBeat)
+    if (patch.stretchCrunch && (patch.cutAtBeat || patch.lengthMs > 0.5f))
     {
         for (int iter = 0; iter < 4; ++iter)
         {
@@ -1000,7 +1002,7 @@ std::vector<float> buildKick (const KickPatch& patch, double sr, RenderStats* st
     }
     // declick the end last: the FX (EQ ringing after clipping) would otherwise leave a step
     {
-        const int fade = std::min ((int) out.size(), (int) ((patch.cutAtBeat ? 0.005 : 0.002) * sr));
+        const int fade = std::min ((int) out.size(), (int) (((patch.cutAtBeat || patch.lengthMs > 0.5f) ? 0.005 : 0.002) * sr));
         for (int k = 0; k < fade; ++k)
             out[out.size() - 1 - (size_t) k] *= 0.5f - 0.5f * std::cos ((float) kPi * (float) k / (float) std::max (1, fade));
     }
@@ -1202,7 +1204,7 @@ std::string serializePatch (const KickPatch& p)
     o.precision (9);
     o << "KF1\n";
     o << "g style=" << p.styleIndex << " seed=" << p.rollSeed << " bpm=" << p.bpm
-      << " cut=" << p.cutAtBeat << " auto=" << p.autoGain << " out=" << p.outGainDb
+      << " cut=" << p.cutAtBeat << " len=" << p.lengthMs << " auto=" << p.autoGain << " out=" << p.outGainDb
       << " align=" << p.alignOn << " blend=" << p.alignBlend << " phase=" << p.phaseAlignOn
       << " scrunch=" << p.stretchCrunch << "\n";
     for (int i = 0; i < kMaxSlots; ++i)
@@ -1344,6 +1346,7 @@ bool deserializePatch (const std::string& text, KickPatch& p)
                 else if (k == "seed") r.rollSeed = (uint32_t) std::strtoul (v.c_str(), nullptr, 10);
                 else if (k == "bpm") r.bpm = clampf ((float) d, 20.0f, 400.0f);
                 else if (k == "cut") r.cutAtBeat = iv != 0;
+                else if (k == "len") r.lengthMs = clampf ((float) d, 0.0f, 4000.0f);
                 else if (k == "auto") r.autoGain = iv != 0;
                 else if (k == "out") r.outGainDb = clampf ((float) d, -24.0f, 12.0f);
                 else if (k == "align") r.alignOn = iv != 0;

@@ -274,6 +274,7 @@ struct KickPatch
     uint32_t rollSeed = 1;
     float bpm = 150.0f;
     bool cutAtBeat = true;     // false: let samples ring out
+    float lengthMs = 0.0f;     // 0 = automatic (one beat, or ring out); otherwise the kick is cut to exactly this length
     bool autoGain = true;
     float outGainDb = 0.0f;
 

@@ -461,7 +461,10 @@ private:
     juce::TextButton randomBtn { "RANDOMIZE" }, undoBtn { "UNDO" }, redoBtn { "REDO" },
                      exportBtn { "EXPORT WAV" }, stemsBtn { "EXPORT PARTS" }, playBtn { "PLAY" };
     kfui::DragSource dragSource;
-    Knob chaos, bpm, root;
+    Knob chaos, bpm, root, length;
+    juce::ToggleButton manualRender;
+    std::unique_ptr<kfui::ButtonAtt> manualRenderAtt;
+    juce::TextButton renderBtn { "RENDER" };
     juce::ToggleButton hostSync, keyTrack;
     std::unique_ptr<kfui::ButtonAtt> hostSyncAtt, keyTrackAtt;
     juce::Label infoLabel;

@@ -43,6 +43,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout CetanuProcessor::createLayou
     l.add (amount ("chaos", "Chaos", 0.0f, 1.0f, 0.0f));
     l.add (std::make_unique<B> (juce::ParameterID { "keyTrack", 1 }, "Key Track", false));
     l.add (std::make_unique<I> (juce::ParameterID { "root", 1 }, "Root Note", 24, 96, 60));
+    l.add (std::make_unique<F> (juce::ParameterID { "lengthMs", 1 }, "Length", Range (0.0f, 2000.0f, 1.0f, 0.5f), 0.0f,
+                                juce::AudioParameterFloatAttributes().withStringFromValueFunction (
+                                    [] (float v, int) { return v < 0.5f ? juce::String ("Auto") : juce::String ((int) std::lround (v)) + " ms"; })));
+    l.add (std::make_unique<B> (juce::ParameterID { "manualRender", 1 }, "Manual Render", false));
     l.add (std::make_unique<B> (juce::ParameterID { "cutAtBeat", 1 }, "Cut At One Beat", true));
     l.add (std::make_unique<B> (juce::ParameterID { "autoGain", 1 }, "Auto Gain", true));
     l.add (std::make_unique<B> (juce::ParameterID { "alignOn", 1 }, "Align", true));
@@ -84,6 +88,7 @@ CetanuProcessor::CetanuProcessor()
     };
     bind ("out",       [] (auto& p, float v) { p.outGainDb = v; },            [] (auto& p) { return p.outGainDb; });
     bind ("bpm",       [] (auto& p, float v) { p.bpm = v; },                  [] (auto& p) { return p.bpm; });
+    bind ("lengthMs",  [] (auto& p, float v) { p.lengthMs = v; },             [] (auto& p) { return p.lengthMs; });
     bind ("cutAtBeat", [] (auto& p, float v) { p.cutAtBeat = v > 0.5f; },     [] (auto& p) { return p.cutAtBeat ? 1.0f : 0.0f; });
     bind ("autoGain",  [] (auto& p, float v) { p.autoGain = v > 0.5f; },      [] (auto& p) { return p.autoGain ? 1.0f : 0.0f; });
     bind ("alignOn",   [] (auto& p, float v) { p.alignOn = v > 0.5f; },       [] (auto& p) { return p.alignOn ? 1.0f : 0.0f; });
@@ -104,6 +109,7 @@ CetanuProcessor::CetanuProcessor()
 
     for (auto& b : bindings) apvts.addParameterListener (b.id, this);
     apvts.addParameterListener ("hostSync", this);
+    apvts.addParameterListener ("manualRender", this);
 
     patch = kf::makeStylePatch (1, seedCounter);
     seedCounter = 2;
@@ -117,13 +123,14 @@ CetanuProcessor::~CetanuProcessor()
     cancelPendingUpdate();
     for (auto& b : bindings) apvts.removeParameterListener (b.id, this);
     apvts.removeParameterListener ("hostSync", this);
+    apvts.removeParameterListener ("manualRender", this);
 }
 
 // ---------------------------------------------------------------- params ----
 void CetanuProcessor::parameterChanged (const juce::String& id, float newValue)
 {
     if (applyingToParams) return;
-    if (id == "hostSync") { triggerAsyncUpdate(); return; }
+    if (id == "hostSync" || id == "manualRender") { triggerAsyncUpdate(); return; }
     for (size_t i = 0; i < bindings.size(); ++i)
         if (bindings[i].id == id)
         {
@@ -161,6 +168,7 @@ void CetanuProcessor::handleAsyncUpdate()
         pushPatchToParams();
         changed = true;
     }
+    if (renderDirty && ! isManualRender()) changed = true;   // manual render was just switched off: catch up
     if (changed)
     {
         rerender();
@@ -805,8 +813,23 @@ int CetanuProcessor::nextSampleSlot() const
 }
 
 // -------------------------------------------------------------- rendering ---
+bool CetanuProcessor::isManualRender() const
+{
+    return apvts.getRawParameterValue ("manualRender")->load() > 0.5f;
+}
+
+void CetanuProcessor::renderNow()
+{
+    renderForced = true;
+    rerender();
+    renderForced = false;
+    notifyChanged();
+}
+
 void CetanuProcessor::rerender()
 {
+    if (latest != nullptr && ! renderForced && isManualRender()) { renderDirty = true; return; }
+    renderDirty = false;
     Rendered::Ptr r (new Rendered());
     r->sampleRate = sampleRate;
     r->kick = kf::renderKick (patch, sampleRate, &r->stats);

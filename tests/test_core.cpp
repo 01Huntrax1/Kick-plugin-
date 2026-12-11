@@ -952,6 +952,22 @@ int main()
         kf::fxextra::run (cs, sig, 44100.0);
         CHECK (sig.front() > 0.45f && sig.back() < 0.01f, "points drive the gain (%.3f .. %.3f)", sig.front(), sig.back());
     }
+    // fixed kick length
+    {
+        auto p = kf::makeStylePatch (1, 5);
+        p.lengthMs = 0.0f;
+        const auto autoLen = kf::renderKick (p, sr).size();
+        p.lengthMs = 200.0f;
+        const auto k = kf::renderKick (p, sr);
+        CHECK (std::abs ((int) k.size() - (int) std::lround (0.2 * sr)) <= 1, "LENGTH sets the kick length");
+        CHECK (finiteAll (k), "fixed length render is finite");
+        p.lengthMs = 600.0f;
+        CHECK (kf::renderKick (p, sr).size() > k.size(), "longer LENGTH gives a longer kick");
+        kf::KickPatch q;
+        CHECK (kf::deserializePatch (kf::serializePatch (p), q) && std::fabs (q.lengthMs - 600.0f) < 0.01f, "LENGTH survives save / load");
+        CHECK (autoLen > 0, "auto length still works");
+    }
+
     if (failures == 0) std::printf ("all kick core tests passed\n");
     return failures == 0 ? 0 : 1;
 }
