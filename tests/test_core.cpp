@@ -616,6 +616,18 @@ int main()
         auto ln = layer; ln.wt.reset(); ln.wtName.clear();
         CHECK (finiteAll (kf::renderSlot (ln, sr)), "no table: the built-in table plays");
     }
+    {   // the bend of an envelope segment can be dragged to the pointer: the middle of the segment reaches the pointer level
+        for (float c : { -0.8f, -0.3f, 0.0f, 0.4f, 0.9f })
+            for (float la : { 0.0f, 0.7f })
+            {
+                const float lb = 1.0f - la;
+                kf::ModEnv e; e.count = 2; e.n[0] = { 0.0f, la, 0.0f }; e.n[1] = { 200.0f, lb, c };
+                const float mid = e.eval (100.0f);
+                const float r = (mid - la) / (lb - la);
+                const float back = std::log (std::log (r) / std::log (0.5f)) / 2.5f;
+                CHECK (std::fabs (back - c) < 1e-3f || std::fabs (c) < 1e-6f && std::fabs (back) < 1e-3f, "the bend follows the pointer (%.2f -> %.3f)", c, back);
+            }
+    }
     {   // modulation switch and quality
         auto base = kf::makeStylePatch (1, 4);
         auto& L = base.slots[0];

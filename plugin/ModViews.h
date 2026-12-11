@@ -90,6 +90,7 @@ private:
     int layer = 0, src = 0;
     int dragNode = -1, dragDiamond = -1;
     float dragStartCurve = 0.0f, dragStartY = 0.0f;
+    juce::Point<float> grabOff;                    // where the pointer grabbed the node / diamond, so it does not jump
     juce::Point<float> hover { -1, -1 };
 };
 

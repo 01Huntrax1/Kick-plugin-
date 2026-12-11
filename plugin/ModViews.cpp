@@ -426,6 +426,7 @@ void ModEnvEditor::mouseDown (const juce::MouseEvent& e)
     if (dragNode >= 0 || dragDiamond >= 0)
     {
         proc.checkpoint();
+        grabOff = (dragNode >= 0 ? nodePos (dragNode) : diamondPos (dragDiamond)) - p;
         if (dragDiamond >= 0) { dragStartCurve = env().n[(size_t) dragDiamond].curve; dragStartY = p.y; }
         return;
     }
@@ -435,7 +436,7 @@ void ModEnvEditor::mouseDown (const juce::MouseEvent& e)
     const float lv = snapLevel ((gr.getBottom() - p.y) / gr.getHeight(), e.mods.isAltDown());
     proc.checkpoint();
     edit ([t, lv] (kf::ModEnv& m) { m.n[(size_t) m.count++] = { t, lv, 0.0f }; m.sort(); }, false);
-    dragNode = -1;
+    dragNode = -1; grabOff = {};
     for (int i = 0; i < env().count; ++i) if (std::fabs (env().n[(size_t) i].timeMs - t) < 1e-3f) dragNode = i;
 }
 
@@ -448,14 +449,25 @@ void ModEnvEditor::mouseDrag (const juce::MouseEvent& e)
         const auto& m = env();
         const float lo = i > 0 ? m.n[(size_t) i - 1].timeMs : 0.0f;
         const float hi = i + 1 < m.count ? m.n[(size_t) i + 1].timeMs : viewMs() * 1.5f;
-        const float t = i == 0 ? 0.0f : juce::jlimit (lo, hi, snapTime ((e.position.x - gr.getX()) / gr.getWidth() * viewMs(), e.mods.isAltDown()));
-        const float lv = snapLevel ((gr.getBottom() - e.position.y) / gr.getHeight(), e.mods.isAltDown());
+        const auto at = e.position + grabOff;
+        const float t = i == 0 ? 0.0f : juce::jlimit (lo, hi, snapTime ((at.x - gr.getX()) / gr.getWidth() * viewMs(), e.mods.isAltDown()));
+        const float lv = snapLevel ((gr.getBottom() - at.y) / gr.getHeight(), e.mods.isAltDown());
         edit ([i, t, lv] (kf::ModEnv& k) { if (i < k.count) { k.n[(size_t) i].timeMs = t; k.n[(size_t) i].level = lv; } }, false);
     }
     else if (dragDiamond >= 0)
     {
+        // the diamond sits at the middle of the segment: put it exactly where the pointer is.
+        // level(mid) = a + (b - a) * 0.5^p  with  p = exp (2.5 * curve), so the pointer height gives p and the curve directly
         const int i = dragDiamond;
-        const float c = juce::jlimit (-1.0f, 1.0f, dragStartCurve + (e.position.y - dragStartY) / 60.0f * (env().n[(size_t) i].level >= env().n[(size_t) i - 1].level ? 1.0f : -1.0f));
+        const auto& m = env();
+        const float la = m.n[(size_t) i - 1].level, lb = m.n[(size_t) i].level;
+        float c = m.n[(size_t) i].curve;
+        if (std::fabs (lb - la) > 0.01f)
+        {
+            const float yLevel = (gr.getBottom() - (e.position.y + grabOff.y)) / gr.getHeight();
+            const float r = juce::jlimit (0.0005f, 0.9f, (yLevel - la) / (lb - la));   // 0.5^p reaches 0.0002 .. 0.94 inside the curve range
+            c = juce::jlimit (-1.0f, 1.0f, std::log (std::log (r) / std::log (0.5f)) / 2.5f);
+        }
         edit ([i, c] (kf::ModEnv& k) { if (i < k.count) k.n[(size_t) i].curve = c; }, false);
     }
     hover = e.position;
