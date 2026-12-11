@@ -54,6 +54,9 @@ public:
     // ---- patch editing (message thread only). Every edit re-renders.
     const kf::KickPatch& getPatch() const { return patch; }
     void edit (const std::function<void (kf::KickPatch&)>& fn, bool undoable = true);
+    // like edit (..., false) for drags: the patch changes at once, the (expensive) re-render is coalesced to at most one per ~45 ms
+    void editLive (const std::function<void (kf::KickPatch&)>& fn);
+    void flushLive();   // render now if a live edit is still waiting
     void randomizeAll();
     void randomizeSlot (int slot);
     void randomizeFxOnly();
@@ -167,6 +170,10 @@ private:
     void handleAsyncUpdate() override;
     void parameterChanged (const juce::String& id, float newValue) override;
     void rerender();
+    struct LiveTimer : juce::Timer { CetanuProcessor* owner = nullptr; void timerCallback() override { stopTimer(); owner->flushLive(); } };
+    LiveTimer liveTimer;
+    bool liveDirty = false;
+    juce::int64 lastLiveRender = 0;
     void pushPatchToParams();
     int resolveSamples (kf::KickPatch&);
     void rememberInSamplerCells (int slot, const juce::String& name);

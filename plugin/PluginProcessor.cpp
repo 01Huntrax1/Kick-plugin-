@@ -67,6 +67,7 @@ CetanuProcessor::CetanuProcessor()
       apvts (*this, nullptr, "CETANU", createLayout()),
       keyboardState()
 {
+    liveTimer.owner = this;
     formats.registerBasicFormats();
     if (juce::SystemStats::getEnvironmentVariable ("CETANU_NO_FACTORY", {}).isEmpty())
     {
@@ -111,6 +112,7 @@ CetanuProcessor::CetanuProcessor()
 
 CetanuProcessor::~CetanuProcessor()
 {
+    liveTimer.stopTimer();
     waitForFactoryInstall();
     cancelPendingUpdate();
     for (auto& b : bindings) apvts.removeParameterListener (b.id, this);
@@ -176,10 +178,32 @@ void CetanuProcessor::checkpoint()
 
 void CetanuProcessor::edit (const std::function<void (kf::KickPatch&)>& fn, bool undoable)
 {
+    flushLive();
     if (undoable) checkpoint();
     fn (patch);
     pushPatchToParams();
     rerender();
+    notifyChanged();
+}
+
+void CetanuProcessor::editLive (const std::function<void (kf::KickPatch&)>& fn)
+{
+    fn (patch);
+    pushPatchToParams();
+    liveDirty = true;
+    const auto now = juce::Time::getMillisecondCounter();
+    const auto since = (juce::int64) now - lastLiveRender;
+    if (since >= 45) flushLive();
+    else if (! liveTimer.isTimerRunning()) liveTimer.startTimer ((int) (45 - since));
+}
+
+void CetanuProcessor::flushLive()
+{
+    liveTimer.stopTimer();
+    if (! liveDirty) return;
+    liveDirty = false;
+    rerender();
+    lastLiveRender = (juce::int64) juce::Time::getMillisecondCounter();
     notifyChanged();
 }
 

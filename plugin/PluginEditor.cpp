@@ -511,7 +511,9 @@ void RackPanel::wireMod (Knob& k, int param)
 void RackPanel::edit (std::function<void (kf::Rack&)> fn, bool undoable)
 {
     const int l = layer;
-    proc.edit ([l, fn] (kf::KickPatch& k) { fn (l < 0 ? k.masterRack : k.slots[(size_t) l].rack); }, undoable);
+    auto f = [l, fn] (kf::KickPatch& k) { fn (l < 0 ? k.masterRack : k.slots[(size_t) l].rack); };
+    if (undoable) proc.edit (f, true);
+    else proc.editLive (f);
 }
 
 juce::Rectangle<int> RackPanel::rowRect (int i) const

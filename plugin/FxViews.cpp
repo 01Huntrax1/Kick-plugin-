@@ -488,9 +488,17 @@ void EqPanel::mouseDrag (const juce::MouseEvent& e)
     if (drag < 0) return;
     const auto sc = kf::fxextra::eqScale (*c.slot());
     const int type = (int) std::lround (get (drag, 1));
-    setBand (drag, 2, (float) juce::jlimit (20.0, 20000.0, hzOf ((float) e.x) / sc.shift), false);
-    if (kf::fxextra::eqHasGain (type) && sc.gain > 0.05)
-        setBand (drag, 3, (float) juce::jlimit (-24.0, 24.0, dbOf ((float) e.y) / sc.gain), false);
+    const float f = (float) juce::jlimit (20.0, 20000.0, hzOf ((float) e.x) / sc.shift);
+    const bool hasGain = kf::fxextra::eqHasGain (type) && sc.gain > 0.05;
+    const float g = hasGain ? (float) juce::jlimit (-24.0, 24.0, dbOf ((float) e.y) / sc.gain) : 0.0f;
+    const int b = drag;
+    c.edit ([b, f, g, hasGain] (kf::FxSlot& x)      // one edit (one coalesced re-render) per mouse move
+    {
+        const size_t need = (size_t) kf::fxextra::kEqBands * kf::fxextra::kEqStride;
+        if (x.data.size() < need) x.data.resize (need, 0.0f);
+        x.data[(size_t) (b * kf::fxextra::kEqStride + 2)] = f;
+        if (hasGain) x.data[(size_t) (b * kf::fxextra::kEqStride + 3)] = g;
+    }, false);
     refresh();
 }
 
