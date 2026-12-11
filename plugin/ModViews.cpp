@@ -175,7 +175,15 @@ void ModStrip::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
-// Click without dragging selects (checked on mouse up via onSelect)
+// A click without dragging opens that envelope on the MOD page
+void ModStrip::mouseUp (const juce::MouseEvent& e)
+{
+    const int p = pressed;
+    pressed = -1;
+    if (! dragging && p >= 0 && p == chipAt (e.position) && onSelect) onSelect (p);
+    dragging = false;
+}
+
 // ------------------------------------------------------------- ModEnvEditor --
 ModEnvEditor::ModEnvEditor (CetanuProcessor& p) : proc (p) { setWantsKeyboardFocus (true); }
 
