@@ -176,6 +176,12 @@ int main (int argc, char** argv)
         ed->openOverlayForTest (1); shot ("vault");
         ed->overlayFolderForTest ("Factory/Kicks"); shot ("vault2");
         ed->overlayFolderForTest ("Factory/Drums"); shot ("vault3");
+        {
+            ed->overlayBranchForTest ({}, false);
+            const int closed = ed->overlayTreeRowsForTest();
+            ed->overlayBranchForTest ({}, true); shot ("vault_branch");
+            CHECK (ed->overlayTreeRowsForTest() > closed, "shift-click opens a folder with all its sub folders");
+        }
         base = nullptr;
         p.edit ([] (kf::KickPatch& k) { k.slots[0].rack = kf::Rack(); });
         // clean up what the demo created

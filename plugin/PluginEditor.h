@@ -325,6 +325,8 @@ public:
     void filesDropped (const juce::StringArray&, int, int) override;
     bool keyPressed (const juce::KeyPress&) override;
     void showFolderForTest (const juce::String& rel) { enterFolder (rel); }
+    void toggleBranchForTest (const juce::String& rel, bool open) { toggleFolder (rel, open, true); rescan(); }
+    int treeRowsForTest() const { return (int) treeRows.size(); }
     // when set, picking a file calls this (returns true when it took the file) instead of loading the file into a layer
     std::function<bool (const juce::String&)> pick;
     ~ManagerOverlay() override;
@@ -384,6 +386,7 @@ private:
         ManagerOverlay& owner;
     };
     void rebuildTree (const std::vector<juce::String>& folders);
+    void toggleFolder (const juce::String& rel, bool open, bool wholeBranch);
     std::vector<TreeRow> treeRows;
     std::set<juce::String> expanded;
     TreeModel treeModel { *this };
@@ -417,6 +420,8 @@ public:
     // used by the screenshot test
     void showPageForTest (int pg) { showPage (pg); }
     void overlayFolderForTest (const juce::String& rel) { if (overlay != nullptr) overlay->showFolderForTest (rel); }
+    void overlayBranchForTest (const juce::String& rel, bool open) { if (overlay != nullptr) overlay->toggleBranchForTest (rel, open); }
+    int overlayTreeRowsForTest() const { return overlay != nullptr ? overlay->treeRowsForTest() : 0; }
     void synthSelectForTest (int row) { synthPanel->selectForTest (row); }
     void openWtEditorForTest (int slot) { openWtEditor (slot); }
     void openFtEditorForTest (int layer, int fx) { openFtEditor (layer, fx); }

@@ -1769,6 +1769,7 @@ ManagerOverlay::ManagerOverlay (CetanuProcessor& p, Kind k, int target, std::fun
 
     closeBtn.onClick = [this] { if (onClose) onClose(); };
     addAndMakeVisible (closeBtn);
+    treeList.setTooltip ("Click the arrow to open or close a folder. Shift + click opens or closes the folder with all its sub folders");
     treeList.setModel (&treeModel);
     treeList.setRowHeight (24);
     treeList.setColour (juce::ListBox::backgroundColourId, juce::Colours::black.withAlpha (0.35f));
@@ -1994,11 +1995,21 @@ void ManagerOverlay::TreeModel::listBoxItemClicked (int row, const juce::MouseEv
     const auto t = owner.treeRows[(size_t) row];
     if (t.hasKids && e.x >= 4 + t.depth * 14 && e.x < 22 + t.depth * 14)
     {
-        if (t.open) owner.expanded.erase (t.rel); else owner.expanded.insert (t.rel);
+        owner.toggleFolder (t.rel, ! t.open, e.mods.isShiftDown());   // shift: the whole branch with all its sub folders
         owner.rescan();
         return;
     }
     owner.enterFolder (t.rel);
+}
+
+void ManagerOverlay::toggleFolder (const juce::String& rel, bool open, bool wholeBranch)
+{
+    auto apply = [&] (const juce::String& f) { if (open) expanded.insert (f); else expanded.erase (f); };
+    apply (rel);
+    if (! wholeBranch) return;
+    const auto prefix = rel.isEmpty() ? juce::String() : rel + "/";
+    for (auto& f : proc.getStore().folders (area()))
+        if (prefix.isEmpty() || f.startsWith (prefix)) apply (f);
 }
 
 void ManagerOverlay::rebuildTree (const std::vector<juce::String>& folders)
